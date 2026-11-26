@@ -561,6 +561,8 @@ struct fd_topo_tile {
         uchar tip_distribution_program_addr[ 32 ];
         char  vote_account_path[ PATH_MAX ];
       } bundle;
+
+      long slot_extension_ns;
     } replay;
 
     struct {
