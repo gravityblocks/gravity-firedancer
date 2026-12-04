@@ -70,6 +70,7 @@
 #define GRAPH_MAX     (64UL)
 #define NODE_MAX      (4096UL)
 #define EDGE_MAX      (32768UL)
+#define PRIOR_MAX     (65536UL) /* prior edges of an increment, as the relay sends */
 #define NODE_POOL     (10UL*(NODE_MAX+1UL)) /* 10 graphs of the largest size */
 #define EDGE_POOL     (10UL*(EDGE_MAX+1UL))
 #define DRAIN_MAX     (2UL*FD_PACK_MAX_EXECLE_TILES) /* a result can trail the next RUN report of its execle */
@@ -172,9 +173,11 @@ typedef struct {
   ulong    node_off;  /* of node and row in their pools */
   ulong    node_sz;   /* node_cnt+1 */
   ulong    edge_off;
-  ulong    edge_sz;   /* edges+1 */
+  ulong    edge_sz;   /* edges+2*prior edges+1, or more */
+  ulong    prior_cnt; /* prior edges sent to pack */
+  int      linked;    /* it extends the chain of the graph before it */
   uint *   row;
-  uint *   col;
+  uint *   col;       /* edges, then prior edges as (back,to) pairs, see fd_gravity.h */
   node_t * node;
 } graph_t;
 
@@ -306,6 +309,10 @@ typedef struct {
   ulong         graph_head;
   ulong         graph_cnt;
   ulong         next_id;
+  int           chain_ok;    /* the fields below hold the chain of the last graph taken in */
+  ulong         chain_slot;
+  uint          chain_base;  /* chain index of the chain's first node */
+  uint          chain_end;   /* chain index after the last graph's nodes */
   graph_t *     pub_graph;   /* graph whose dependencies, then transactions, are being published */
   ulong         pub_dag;     /* DAG words of pub_graph sent to pack */
   ulong         pub_node;
@@ -561,6 +568,7 @@ flush( fd_gravity_tile_t * ctx,
     }
   }
   ctx->graph_cnt  = 0UL;
+  ctx->chain_ok   = 0;
   ctx->pub_graph  = NULL;
   ctx->skip_cnt   = 0UL;
   ctx->pack_clear = 1;
@@ -810,8 +818,9 @@ on_graph( fd_gravity_tile_t *             ctx,
 
   ulong     n     = wire->node_cnt;
   graph_t * graph = graph_at( ctx, ctx->graph_cnt );
-  int       ok    = n && n<=NODE_MAX && wire->edge_cnt<=EDGE_MAX && wire->tx_cnt+wire->bundle_cnt<=NODE_MAX;
-  if( FD_UNLIKELY( ok && !graph_alloc( ctx, graph, n, wire->edge_cnt ) ) ) {
+  int       ok    = n && n<=NODE_MAX && wire->edge_cnt<=EDGE_MAX && wire->prior_cnt<=PRIOR_MAX && wire->tx_cnt+wire->bundle_cnt<=NODE_MAX &&
+                    (ulong)wire->base+n<=UINT_MAX;
+  if( FD_UNLIKELY( ok && !graph_alloc( ctx, graph, n, wire->edge_cnt+2UL*wire->prior_cnt ) ) ) {
     reject_graph( ctx, wire, FD_GRAVITY_WIRE_NI_SLOT_ENDED );
     return 0;
   }
@@ -835,6 +844,24 @@ on_graph( fd_gravity_tile_t *             ctx,
   }
   for( ulong e=0UL; ok && e<wire->edge_cnt; e++ ) graph->node[ graph->col[ e ] ].preds++;
 
+  /* As the connector does, a linked graph extends the chain if its
+     nodes are numbered right after the last graph's, and otherwise
+     waits for every earlier graph.  Within a chain, node ids and chain
+     indices advance together, so chain node from is node
+     base_id-(base-from).  Edges from before the chain are satisfied. */
+  int   extends   = wire->linked && ctx->chain_ok && ctx->chain_slot==wire->slot && wire->base==ctx->chain_end;
+  ulong prior_cnt = 0UL;
+  for( ulong k=0UL; ok && k<wire->prior_cnt; k++ ) {
+    uint from = FD_LOAD( uint, wire->prior_edges+8UL*k     );
+    uint to   = FD_LOAD( uint, wire->prior_edges+8UL*k+4UL );
+    ok = from<wire->base && to<n;
+    if( ok && extends && from>=ctx->chain_base ) {
+      graph->col[ wire->edge_cnt+2UL*prior_cnt     ] = wire->base-from;
+      graph->col[ wire->edge_cnt+2UL*prior_cnt+1UL ] = to;
+      prior_cnt++;
+    }
+  }
+
   /* A cycle would never run. */
   ulong q_end = 0UL;
   for( ulong i=0UL; ok && i<n; i++ ) {
@@ -855,14 +882,22 @@ on_graph( fd_gravity_tile_t *             ctx,
     return 0;
   }
 
-  graph->slot     = wire->slot;
-  graph->rx_at    = (ulong)fd_log_wallclock();
-  graph->node_cnt = n;
-  graph->done_cnt = 0UL;
-  graph->base_id  = ctx->next_id;
+  graph->slot      = wire->slot;
+  graph->rx_at     = (ulong)fd_log_wallclock();
+  graph->node_cnt  = n;
+  graph->done_cnt  = 0UL;
+  graph->base_id   = ctx->next_id;
+  graph->prior_cnt = prior_cnt;
+  graph->linked    = extends;
   fd_memcpy( graph->uuid, wire->uuid, 16UL );
   ctx->next_id += n;
   ctx->graph_cnt++;
+  if( !extends ) {
+    ctx->chain_slot = wire->slot;
+    ctx->chain_base = wire->base;
+  }
+  ctx->chain_ok  = 1;
+  ctx->chain_end = wire->base+(uint)n;
 
   for( ulong i=0UL; i<n; i++ ) {
     if( FD_UNLIKELY( !order_find( ctx, wire, graph->node+i ) ) ) {
@@ -948,7 +983,7 @@ publish_node( fd_gravity_tile_t * ctx,
 
 static inline ulong
 dag_words( graph_t const * graph ) {
-  return 2UL*graph->node_cnt+1UL+graph->row[ graph->node_cnt ];
+  return 2UL*graph->node_cnt+1UL+graph->row[ graph->node_cnt ]+2UL*graph->prior_cnt;
 }
 
 /* publish_dag sends pack the dependencies of pub_graph, starting with
@@ -961,7 +996,8 @@ publish_dag( fd_gravity_tile_t * ctx,
   ulong     n     = graph->node_cnt;
   if( !ctx->pub_dag ) {
     fd_gravity_pack_graph_t * hdr = fd_chunk_to_laddr( ctx->pack_out->mem, ctx->pack_out->chunk );
-    *hdr = (fd_gravity_pack_graph_t){ .slot = graph->slot, .base_id = graph->base_id, .node_cnt = (uint)n, .edge_cnt = graph->row[ n ] };
+    *hdr = (fd_gravity_pack_graph_t){ .slot = graph->slot, .base_id = graph->base_id, .node_cnt = (uint)n, .edge_cnt = graph->row[ n ],
+                                      .prior_cnt = (uint)graph->prior_cnt, .linked = graph->linked };
     fd_stem_publish( stem, ctx->pack_out->idx, FD_GRAVITY_PACK_SIG_GRAPH, ctx->pack_out->chunk, sizeof(fd_gravity_pack_graph_t), 0UL, 0UL, 0UL );
     ctx->pack_out->chunk = fd_dcache_compact_next( ctx->pack_out->chunk, sizeof(fd_gravity_pack_graph_t), ctx->pack_out->chunk0, ctx->pack_out->wmark );
   }
@@ -1382,6 +1418,7 @@ on_frame( fd_gravity_tile_t * ctx,
 
   switch( msg->tag ) {
   case FD_GRAVITY_WIRE_R2C_GRAPH:
+  case FD_GRAVITY_WIRE_R2C_GRAPH_INCREMENT:
     return on_graph( ctx, msg->graph );
   case FD_GRAVITY_WIRE_R2C_PING:
     SEND_TO( r, fd_gravity_wire_pong, msg->ping );
