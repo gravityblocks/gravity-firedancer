@@ -1670,8 +1670,8 @@ fd_pack_insert_bundle_cancel( fd_pack_t          * pack,
 }
 
 /* Explained below */
-#define BUNDLE_L_PRIME 37896771UL
-#define BUNDLE_N       313721UL
+#define BUNDLE_L_PRIME 80004293UL
+#define BUNDLE_N       148604UL
 #define RC_TO_REL_BUNDLE_IDX( r, c ) (BUNDLE_N - ((ulong)(r) * 1UL<<32)/((ulong)(c) * BUNDLE_L_PRIME))
 
 /* bundle_txn_declared_tip returns the tip that this transaction sends
@@ -1901,7 +1901,7 @@ fd_pack_insert_bundle_fini( fd_pack_t          * pack,
 
   if( FD_UNLIKELY( nonce_txn_cnt>1UL ) ) {
     /* Do a ILP-friendly duplicate detect, naive O(n^2) algo.  With max
-       5 txns per bundle, this requires 10 comparisons.  ~ 25 cycle.  */
+       10 txns per bundle, this requires 45 comparisons. */
     uint conflict_detected = 0u;
     for( ulong i=0UL; i<FD_PACK_MAX_TXN_PER_BUNDLE-1; i++ ) {
       for( ulong j=i+1; j<FD_PACK_MAX_TXN_PER_BUNDLE; j++ ) {
@@ -1998,7 +1998,9 @@ fd_pack_insert_bundle_fini( fd_pack_t          * pack,
      and L(j+1).  Simplifying gives
               L<= 1/c_0 + 2/c_1 + 2/c_2 + 2/c_3 + 2/c_4
      but L must be a constant and not depend on individual values of c_i,
-     so, given that c_i >= 1020, we set L = 9/1020.
+     so, given that c_i >= 1020, we set L = 9/1020.  The same steps for
+     a bundle of n transactions give L = (2n-1)/1020, so for
+     FD_PACK_MAX_TXN_PER_BUNDLE==10, L = 19/1020.
 
      Now all that remains is to determine N.  It's a bit unfortunate
      that we require N, since it limits our capacity, but it's necessary
@@ -2012,7 +2014,8 @@ fd_pack_insert_bundle_fini( fd_pack_t          * pack,
      given that for any i, i' c_i/c_{i'} <= 1551570/1020 < 1522, we have
                r_i < 1 + 1551570 * Lj + 8*1522.
      To avoid overflow, we assert the right-hand side is < 2^32, which
-     implies N <= 313721.
+     implies N <= 313721.  For n=10 the last term is 2*(n-1)*1522 =
+     18*1522, and with the L' below, N <= 148604.
 
      We want to use a fixed point representation for L so that the
      entire computation can be done with integer arithmetic.  We can do
@@ -2021,15 +2024,18 @@ fd_pack_insert_bundle_fini( fd_pack_t          * pack,
      so c_4 * L' * j + 2^s should fit in a ulong.  With j<=N, this gives
      s<=32, so we set s=32, which means L' = 37896771 >= 9/1020 * 2^32.
      Note that 1 + 1551570 * L' * N + 8*1522 + 2^32 is approximately
-     2^63.999992.
+     2^63.999992.  For n=10, L' = 80004293 >= 19/1020 * 2^32, and the
+     same sum is approximately 2^63.999985.
 
      Note that this is all checked by a proof of the code translated
      into Z3.  Unfortunately CBMC was too slow to prove this code
-     directly. */
+     directly.  The n=10 constants were checked by evaluating this code
+     at the extreme costs and bundle indices instead. */
      FD_STATIC_ASSERT( FD_PACK_MIN_TXN_COST==   1020UL, adjust_constants );
      FD_STATIC_ASSERT( FD_PACK_MAX_TXN_COST==1551570UL, adjust_constants );
-#define BUNDLE_L_PRIME 37896771UL
-#define BUNDLE_N       313721UL
+     FD_STATIC_ASSERT( FD_PACK_MAX_TXN_PER_BUNDLE==10UL, adjust_constants );
+#define BUNDLE_L_PRIME 80004293UL
+#define BUNDLE_N       148604UL
 
   if( FD_UNLIKELY( pack->relative_bundle_idx>BUNDLE_N ) ) {
     FD_LOG_WARNING(( "Too many bundles inserted without allowing pending bundles to go empty. "
@@ -2245,7 +2251,7 @@ fd_pack_schedule_impl( fd_pack_t          * pack,
                        ulong                bank_tile,
                        fd_pack_smallest_t * smallest_in_treap,
                        ulong              * use_by_bank_txn,
-                       fd_txn_e_t         * out ) {
+                       fd_txn_p_t         * out ) {
   if( FD_UNLIKELY( (cu_limit<smallest_in_treap->cus) | (txn_limit==0UL) | (byte_limit<smallest_in_treap->bytes) ) ) {
     sched_return_t to_return = { .cus_scheduled = 0UL, .txns_scheduled = 0UL, .bytes_scheduled = 0UL };
     return to_return;
@@ -2412,7 +2418,7 @@ fd_pack_schedule_impl( fd_pack_t          * pack,
     FD_PACK_BITSET_OR( bitset_rw_in_use, cur->rw_bitset );
     FD_PACK_BITSET_OR( bitset_w_in_use,  cur->w_bitset  );
 
-    fd_txn_p_t * out_txnp = out->txnp;
+    fd_txn_p_t * out_txnp = out;
     if( FD_LIKELY( cur->txn->payload_sz>=1024UL ) ) pack_memcpy_out( out_txnp->payload, cur->txn->payload, cur->txn->payload_sz );
     else                                            fd_memcpy      ( out_txnp->payload, cur->txn->payload, cur->txn->payload_sz );
 
@@ -2429,7 +2435,7 @@ fd_pack_schedule_impl( fd_pack_t          * pack,
 
     /* Copy the ALT accounts from the source fd_txn_e_t */
     ulong alt_acct_cnt = (ulong)txn->addr_table_adtl_cnt;
-    if( FD_UNLIKELY( alt_acct_cnt ) ) pack_memcpy_out( out->alt_accts, cur->txn_e->alt_accts, alt_acct_cnt*sizeof(fd_acct_addr_t) );
+    if( FD_UNLIKELY( alt_acct_cnt ) ) pack_memcpy_out( TXN_P_ALT( out ), cur->txn_e->alt_accts, alt_acct_cnt*sizeof(fd_acct_addr_t) );
     out++;
 
     for( fd_txn_acct_iter_t iter=fd_txn_acct_iter_init( txn, FD_TXN_ACCT_CAT_WRITABLE );
@@ -2647,7 +2653,7 @@ static inline int
 fd_pack_try_schedule_bundle( fd_pack_t        * pack,
                              ulong              bank_tile,
                              treap_rev_iter_t   start,
-                             fd_txn_e_t       * out ) {
+                             fd_txn_p_t       * out ) {
   int state = pack->initializer_bundle_state;
   if( FD_UNLIKELY( (state==FD_PACK_IB_STATE_PENDING) | (state==FD_PACK_IB_STATE_FAILED ) ) ) return TRY_BUNDLE_NO_READY_BUNDLES;
 
@@ -2887,7 +2893,7 @@ fd_pack_try_schedule_bundle( fd_pack_t        * pack,
 
     fd_pack_ord_txn_t * cur = treap_rev_iter_ele( _cur, pool );
     fd_txn_t const    * txn = TXN(cur->txn);
-    fd_txn_p_t        * out_txnp = out->txnp;
+    fd_txn_p_t        * out_txnp = out;
     if( FD_LIKELY( cur->txn->payload_sz>=1024UL ) ) pack_memcpy_out( out_txnp->payload, cur->txn->payload, cur->txn->payload_sz );
     else                                            fd_memcpy      ( out_txnp->payload, cur->txn->payload, cur->txn->payload_sz );
     fd_memcpy( TXN(out_txnp),     txn,               fd_txn_footprint( txn->instr_cnt, txn->addr_table_lookup_cnt ) );
@@ -2902,7 +2908,7 @@ fd_pack_try_schedule_bundle( fd_pack_t        * pack,
     out_txnp->flags                           = cur->txn->flags;
     /* Copy the ALT accounts from the source fd_txn_e_t */
     ulong alt_acct_cnt = (ulong)txn->addr_table_adtl_cnt;
-    if( FD_UNLIKELY( alt_acct_cnt ) ) pack_memcpy_out( out->alt_accts, cur->txn_e->alt_accts, alt_acct_cnt*sizeof(fd_acct_addr_t) );
+    if( FD_UNLIKELY( alt_acct_cnt ) ) pack_memcpy_out( TXN_P_ALT( out ), cur->txn_e->alt_accts, alt_acct_cnt*sizeof(fd_acct_addr_t) );
     out++;
 
     pack->cumulative_block_cost += cur->compute_est;
@@ -2974,7 +2980,7 @@ fd_pack_schedule_next_microblock( fd_pack_t *  pack,
                                   ulong        total_cus,
                                   ulong        bank_tile,
                                   int          schedule_flags,
-                                  fd_txn_e_t * out ) {
+                                  fd_txn_p_t * out ) {
 
   /* TODO: Decide if these are exactly how we want to handle limits */
   total_cus = fd_ulong_min( total_cus, pack->lim->max_cost_per_block - pack->cumulative_block_cost );
@@ -3049,7 +3055,7 @@ int
 fd_pack_schedule_bundle( fd_pack_t              * pack,
                          fd_ed25519_sig_t const * sig0,
                          ulong                    bank_tile,
-                         fd_txn_e_t             * out ) {
+                         fd_txn_p_t             * out ) {
   fd_pack_ord_txn_t * pool = pack->pool;
 
   /* sig2txn reads only the signature offset and signature bytes. */

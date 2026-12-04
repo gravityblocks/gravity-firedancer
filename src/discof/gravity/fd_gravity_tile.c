@@ -123,10 +123,11 @@ typedef struct sig_ent sig_ent_t;
 
 #define MAP_NAME        sig_map
 #define MAP_T           sig_ent_t
-#define MAP_LG_SLOT_CNT 18
+#define MAP_LG_SLOT_CNT 19
 #define MAP_MEMOIZE     0
 #include "../../util/tmpl/fd_map.c"
-FD_STATIC_ASSERT( NODE_POOL*FD_GRAVITY_WIRE_BUNDLE_TXN_MAX<(1UL<<18), sig_map );
+FD_STATIC_ASSERT( NODE_POOL*FD_GRAVITY_WIRE_BUNDLE_TXN_MAX<(1UL<<19), sig_map );
+FD_STATIC_ASSERT( FD_GRAVITY_WIRE_BUNDLE_TXN_MAX==FD_PACK_MAX_TXN_PER_BUNDLE, bundle_txn_max );
 
 /* Builder orders of the graph being taken in, by the first 8 bytes of
    their key */

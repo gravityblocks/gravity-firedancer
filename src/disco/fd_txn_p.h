@@ -88,4 +88,14 @@ struct __attribute__((aligned(64))) fd_txn_e {
 
 typedef struct fd_txn_e fd_txn_e_t;
 
+/* Pack sends transactions to the execle tiles as fd_txn_p_t, with the
+   ALT accounts in the payload buffer at FD_TXN_MTU_V0, so a bundle of
+   FD_PACK_MAX_TXN_PER_BUNDLE transactions fits in one frag.  Only V0
+   transactions load ALT accounts, and fd_txn_parse limits those to
+   FD_TXN_MTU_V0 bytes, so the accounts never overlap the payload. */
+
+#define TXN_P_ALT(txn_p) ((fd_acct_addr_t *)( (txn_p)->payload+FD_TXN_MTU_V0 ))
+
+FD_STATIC_ASSERT( FD_TXN_MTU_V0+FD_TXN_ACCT_ADDR_MAX*sizeof(fd_acct_addr_t)<=FD_TPU_MTU, txn_p_alt );
+
 #endif /* HEADER_fd_src_disco_fd_txn_p_h */

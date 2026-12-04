@@ -66,14 +66,14 @@ struct fd_entry_batch_header {
 };
 typedef struct fd_entry_batch_header fd_entry_batch_header_t;
 
-/* Pack emits one transaction per ordinary microblock, but bundles may
-   contain up to five transactions. */
+/* Pack emits one transaction per ordinary microblock.  A bundle
+   reaches the execle tile as one larger microblock and leaves it as
+   one microblock per transaction. */
 #define MAX_TXN_PER_MICROBLOCK (5UL)
 
 /* A bundle is a sequence of between 1 and FD_PACK_MAX_TXN_PER_BUNDLE
    transactions (both inclusive) that executes and commits atomically. */
-#define FD_PACK_MAX_TXN_PER_BUNDLE (5UL)
-FD_STATIC_ASSERT( FD_PACK_MAX_TXN_PER_BUNDLE<=MAX_TXN_PER_MICROBLOCK, bundle_fits_microblock );
+#define FD_PACK_MAX_TXN_PER_BUNDLE (10UL)
 
 /* FD_POH_SHRED_MTU is the size of the raw transaction portion of the
    largest microblock the pack tile will produce, plus the 48B of
