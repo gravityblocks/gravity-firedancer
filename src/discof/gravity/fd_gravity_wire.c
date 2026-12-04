@@ -293,7 +293,8 @@ fd_gravity_wire_msg_decode( uchar const *           payload,
   if( FD_UNLIKELY( r.err ) ) return -1;
 
   switch( msg->tag ) {
-  case FD_GRAVITY_WIRE_R2C_GRAPH: {
+  case FD_GRAVITY_WIRE_R2C_GRAPH:
+  case FD_GRAVITY_WIRE_R2C_GRAPH_INCREMENT: {
     fd_gravity_wire_graph_t * g = msg->graph;
     g->slot          = rd_u64( &r );
     g->index_in_slot = rd_u32( &r );
@@ -313,6 +314,11 @@ fd_gravity_wire_msg_decode( uchar const *           payload,
       rd_u32( &r );
     }
     g->nodes_sz = (ulong)(r.p-g->nodes);
+
+    g->linked      = msg->tag==FD_GRAVITY_WIRE_R2C_GRAPH_INCREMENT;
+    g->base        = g->linked ? rd_u32( &r ) : 0U;
+    g->prior_cnt   = g->linked ? rd_len( &r, 8UL ) : 0UL;
+    g->prior_edges = rd_bytes( &r, g->prior_cnt*8UL );
 
     g->tx_cnt = rd_len( &r, TX_MIN_SZ );
     g->txs    = r.p;

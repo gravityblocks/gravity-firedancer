@@ -45,6 +45,7 @@
 #define FD_GRAVITY_WIRE_R2C_PING            (4U)
 #define FD_GRAVITY_WIRE_R2C_SHRED_RTX_RECV  (5U) /* receivers of the shreds we retransmit */
 #define FD_GRAVITY_WIRE_R2C_TPU_ADDRESS     (6U)
+#define FD_GRAVITY_WIRE_R2C_GRAPH_INCREMENT (7U) /* a graph linked to the earlier graphs of its slot */
 #define FD_GRAVITY_WIRE_R2C_BE_CHALLENGE    (8U) /* a block engine's login challenge to sign */
 #define FD_GRAVITY_WIRE_R2C_BE_SUBS         (9U) /* ignored: the bundle tile drops its own subscriptions while relay_up */
 
@@ -182,10 +183,16 @@ fd_gravity_wire_boot_decode( uchar const *  payload,
                              ulong          sz,
                              uchar const ** challenge );
 
-/* A decoded MiniBlockGraph.  It points into the payload, so it is
-   valid while the payload is.  Graph nodes are visited with
-   fd_gravity_wire_graph_node and the builder's orders with
-   fd_gravity_wire_graph_order. */
+/* A decoded MiniBlockGraph or MiniBlockGraphIncrement.  It points into
+   the payload, so it is valid while the payload is.  Graph nodes are
+   visited with fd_gravity_wire_graph_node and the builder's orders with
+   fd_gravity_wire_graph_order.
+
+   An increment carries a link to the earlier graphs of its slot.  The
+   graphs of a slot form a chain that numbers their nodes
+   consecutively, the graph's node i being chain node base+i.  Prior
+   edge (from,to) means chain node from<base must complete before the
+   graph's node to.  A graph without a link restarts the chain. */
 
 struct fd_gravity_wire_graph {
   ulong         slot;
@@ -193,6 +200,10 @@ struct fd_gravity_wire_graph {
   uchar const * uuid;
   ulong         node_cnt;
   ulong         edge_cnt;
+  int           linked;
+  uint          base;
+  ulong         prior_cnt;
+  uchar const * prior_edges; /* prior_cnt (from,to) pairs of LE uints */
   uchar const * row_offsets; /* node_cnt+1 LE uints */
   uchar const * col_indices; /* edge_cnt LE uints */
   uchar const * nodes;

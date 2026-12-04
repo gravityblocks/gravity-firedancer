@@ -84,6 +84,8 @@ typedef struct {
   uint             preds;       /* unfinished predecessors */
   uint             depth;
   uint             succ;        /* its successor list's offset in its graph's edges */
+  uint             xsucc;       /* its first prior edge as the predecessor, an edge ring index, UINT_MAX if none */
+  ushort           graph;       /* its graph's entry in gravity->graph */
   uchar            state;
   uchar            loose;
   uchar            failed;      /* will never run */
@@ -94,9 +96,12 @@ typedef struct {
   ulong base_id;
   ulong node_cnt;
   ulong edge_cnt;
-  ulong edge_pos;  /* of its edges in the edge ring */
+  ulong prior_cnt;
+  ulong edge_pos;  /* of its edges, then its prior edges as (target node entry, next) pairs, in the edge ring */
   ulong recv;      /* DAG words received */
   ulong done_cnt;
+  ulong seq;       /* graphs taken in before it */
+  int   linked;
   int   started;
 } gravity_graph_t;
 
@@ -456,17 +461,19 @@ typedef struct {
       ulong                   ids  [ FD_GRAVITY_PACK_MTU/sizeof(ulong) ];
     } staged;
 
-    /* Graphs, oldest first.  The oldest runs once all of it arrived. */
+    /* Graphs, oldest first.  The started ones lead. */
     ulong             graph_head;
     ulong             graph_cnt;
+    ulong             started_cnt;
+    ulong             graph_seq;
     gravity_graph_t   graph[ GRAVITY_GRAPH_MAX ];
     ulong             discard;     /* DAG words of a rejected graph still to come */
     ulong             edge_head;   /* the edge ring holds [edge_head,edge_tail) */
     ulong             edge_tail;
     uint              edge[ GRAVITY_EDGE_MAX ];
     ulong             heap_cnt;
-    ulong             heap[ GRAVITY_NODE_MAX ]; /* depth<<32 | node index in the running graph, max-heap */
-    uint              work[ GRAVITY_NODE_MAX ];
+    ulong             heap[ GRAVITY_NODE_MAX ]; /* see gravity_key, max-heap */
+    uint              work[ GRAVITY_NODE_MAX ]; /* node entries */
     ulong             running[ FD_PACK_MAX_EXECLE_TILES ]; /* node id, ULONG_MAX if none */
 
     ulong             pending_cnt;
@@ -552,21 +559,29 @@ gravity_graph( fd_pack_ctx_t * ctx,
 
 static inline int
 gravity_loaded( gravity_graph_t const * graph ) {
-  return graph->recv==2UL*graph->node_cnt+1UL+graph->edge_cnt;
+  return graph->recv==2UL*graph->node_cnt+1UL+graph->edge_cnt+2UL*graph->prior_cnt;
 }
 
-/* gravity_running returns the running graph if it holds node id, with
-   the node's index in it. */
+/* gravity_graph_of returns the graph of node, NULL if pack does not
+   hold it. */
 
 static inline gravity_graph_t *
-gravity_running( fd_pack_ctx_t * ctx,
-                 ulong           id,
-                 ulong *         idx ) {
-  if( FD_UNLIKELY( !ctx->gravity->graph_cnt ) ) return NULL;
-  gravity_graph_t * graph = gravity_graph( ctx, 0UL );
-  if( FD_UNLIKELY( !graph->started || id-graph->base_id>=graph->node_cnt ) ) return NULL;
-  *idx = id-graph->base_id;
+gravity_graph_of( fd_pack_ctx_t *        ctx,
+                  gravity_node_t const * node ) {
+  ulong rel = ((ulong)node->graph-ctx->gravity->graph_head) & (GRAVITY_GRAPH_MAX-1UL);
+  if( FD_UNLIKELY( rel>=ctx->gravity->graph_cnt ) ) return NULL;
+  gravity_graph_t * graph = ctx->gravity->graph+node->graph;
+  if( FD_UNLIKELY( node->id-graph->base_id>=graph->node_cnt ) ) return NULL;
   return graph;
+}
+
+/* gravity_started returns the graph of node if it started. */
+
+static inline gravity_graph_t *
+gravity_started( fd_pack_ctx_t *        ctx,
+                 gravity_node_t const * node ) {
+  gravity_graph_t * graph = gravity_graph_of( ctx, node );
+  return graph && graph->started ? graph : NULL;
 }
 
 /* gravity_claim returns the entry for node id, emptying it if it
@@ -621,76 +636,109 @@ gravity_heap_pop( fd_pack_ctx_t * ctx ) {
   return top;
 }
 
-/* gravity_ready queues node idx of the running graph, whose
+/* gravity_key orders ready nodes: those of earlier graphs first, then
+   the deepest.  The low bits are the node entry. */
+
+FD_STATIC_ASSERT( GRAVITY_NODE_MAX==(1UL<<16), gravity_key );
+
+static inline ulong
+gravity_key( gravity_graph_t const * graph,
+             gravity_node_t const *  node,
+             ulong                   i ) {
+  return ((~graph->seq & 0xFFFFUL)<<48) | ((ulong)node->depth<<16) | i;
+}
+
+/* gravity_ready queues node entry i of started graph, whose
    predecessors are all done.  A node that will never run completes
    when it would have run, so its successors keep their order. */
 
 static inline void
-gravity_ready( fd_pack_ctx_t *  ctx,
-               gravity_node_t * node,
-               ulong            idx,
-               ulong *          work_cnt ) {
+gravity_ready( fd_pack_ctx_t *         ctx,
+               gravity_graph_t const * graph,
+               ulong                   i,
+               ulong *                 work_cnt ) {
+  gravity_node_t * node = ctx->gravity->node+i;
   if( FD_UNLIKELY( node->failed ) ) {
-    ctx->gravity->work[ (*work_cnt)++ ] = (uint)idx;
+    ctx->gravity->work[ (*work_cnt)++ ] = (uint)i;
   } else if( FD_LIKELY( node->pending_idx!=UINT_MAX ) ) {
     node->state = GNODE_READY;
-    gravity_heap_push( ctx, ((ulong)node->depth<<32) | idx );
+    gravity_heap_push( ctx, gravity_key( graph, node, i ) );
   }
 }
 
-/* gravity_cascade completes the work_cnt nodes of graph in work, and
+/* gravity_unlock counts down a predecessor of node entry i.  A node
+   of a graph not started yet is queued when its graph starts. */
+
+static inline void
+gravity_unlock( fd_pack_ctx_t * ctx,
+                ulong           i,
+                ulong *         work_cnt ) {
+  gravity_node_t * node = ctx->gravity->node+i;
+  if( --node->preds ) return;
+  gravity_graph_t * graph = gravity_started( ctx, node );
+  if( graph ) gravity_ready( ctx, graph, i, work_cnt );
+}
+
+/* gravity_cascade completes the work_cnt node entries in work, and
    every node that becomes ready but will never run. */
 
 static void
-gravity_cascade( fd_pack_ctx_t *   ctx,
-                 gravity_graph_t * graph,
-                 ulong             work_cnt ) {
+gravity_cascade( fd_pack_ctx_t * ctx,
+                 ulong           work_cnt ) {
   uint * edge = ctx->gravity->edge;
   while( work_cnt ) {
-    ulong            idx  = ctx->gravity->work[ --work_cnt ];
-    gravity_node_t * node = gravity_node( ctx, graph->base_id+idx );
+    gravity_node_t *  node  = ctx->gravity->node+ctx->gravity->work[ --work_cnt ];
+    gravity_graph_t * graph = ctx->gravity->graph+node->graph;
+    ulong             idx   = node->id-graph->base_id;
     node->state = GNODE_DONE;
     graph->done_cnt++;
-    ulong end = idx+1UL<graph->node_cnt ? gravity_node( ctx, graph->base_id+idx+1UL )->succ : graph->edge_cnt;
+    ulong end = idx+1UL<graph->node_cnt ? gravity_node( ctx, node->id+1UL )->succ : graph->edge_cnt;
     for( ulong e=node->succ; e<end; e++ ) {
-      ulong            s    = edge[ (graph->edge_pos+e) & (GRAVITY_EDGE_MAX-1UL) ];
-      gravity_node_t * succ = gravity_node( ctx, graph->base_id+s );
-      if( !--succ->preds ) gravity_ready( ctx, succ, s, &work_cnt );
+      ulong s = edge[ (graph->edge_pos+e) & (GRAVITY_EDGE_MAX-1UL) ];
+      gravity_unlock( ctx, (graph->base_id+s) & (GRAVITY_NODE_MAX-1UL), &work_cnt );
     }
+    for( uint x=node->xsucc; x!=UINT_MAX; x=edge[ (x+1UL) & (GRAVITY_EDGE_MAX-1UL) ] ) gravity_unlock( ctx, edge[ x ], &work_cnt );
+    node->xsucc = UINT_MAX;
   }
 }
 
-/* gravity_advance retires finished graphs and starts the oldest one
-   once all of it arrived. */
+/* gravity_advance retires finished graphs and starts the next one once
+   all of it arrived, if every earlier graph finished, or if it is
+   linked and every earlier graph started. */
 
 static void
 gravity_advance( fd_pack_ctx_t * ctx ) {
-  while( ctx->gravity->graph_cnt ) {
-    gravity_graph_t * graph = gravity_graph( ctx, 0UL );
-    if( !graph->started ) {
-      if( !gravity_loaded( graph ) ) return;
-      graph->started = 1;
-      ulong work_cnt = 0UL;
-      for( ulong i=0UL; i<graph->node_cnt; i++ ) {
-        gravity_node_t * node = gravity_node( ctx, graph->base_id+i );
-        if( !node->preds ) gravity_ready( ctx, node, i, &work_cnt );
-      }
-      gravity_cascade( ctx, graph, work_cnt );
+  for(;;) {
+    while( ctx->gravity->started_cnt ) {
+      gravity_graph_t * graph = gravity_graph( ctx, 0UL );
+      if( graph->done_cnt<graph->node_cnt ) break;
+      ctx->gravity->edge_head = graph->edge_pos+graph->edge_cnt+2UL*graph->prior_cnt;
+      ctx->gravity->graph_head++;
+      ctx->gravity->graph_cnt--;
+      ctx->gravity->started_cnt--;
     }
-    if( graph->done_cnt<graph->node_cnt ) return;
-    ctx->gravity->edge_head = graph->edge_pos+graph->edge_cnt;
-    ctx->gravity->graph_head++;
-    ctx->gravity->graph_cnt--;
-    ctx->gravity->heap_cnt = 0UL; /* only completed nodes are left in it */
+    if( !ctx->gravity->started_cnt ) ctx->gravity->heap_cnt = 0UL; /* only completed nodes are left in it */
+
+    ulong i = ctx->gravity->started_cnt;
+    if( i==ctx->gravity->graph_cnt ) return;
+    gravity_graph_t * graph = gravity_graph( ctx, i );
+    if( !gravity_loaded( graph ) || ( i && !graph->linked ) ) return;
+    graph->started = 1;
+    ctx->gravity->started_cnt++;
+    ulong work_cnt = 0UL;
+    for( ulong k=0UL; k<graph->node_cnt; k++ ) {
+      ulong j = (graph->base_id+k) & (GRAVITY_NODE_MAX-1UL);
+      if( !ctx->gravity->node[ j ].preds ) gravity_ready( ctx, graph, j, &work_cnt );
+    }
+    gravity_cascade( ctx, work_cnt );
   }
 }
 
 static void
-gravity_done( fd_pack_ctx_t *   ctx,
-              gravity_graph_t * graph,
-              ulong             idx ) {
-  ctx->gravity->work[ 0 ] = (uint)idx;
-  gravity_cascade( ctx, graph, 1UL );
+gravity_done( fd_pack_ctx_t * ctx,
+              ulong           i ) {
+  ctx->gravity->work[ 0 ] = (uint)i;
+  gravity_cascade( ctx, 1UL );
   gravity_advance( ctx );
 }
 
@@ -706,9 +754,7 @@ gravity_fail( fd_pack_ctx_t * ctx,
     gravity_unpend( ctx, node );
   }
   node->failed = 1;
-  ulong idx;
-  gravity_graph_t * graph = gravity_running( ctx, id, &idx );
-  if( graph && !node->preds ) gravity_done( ctx, graph, idx ); /* a READY entry left in the heap is skipped */
+  if( node->state!=GNODE_NONE && !node->preds && gravity_started( ctx, node ) ) gravity_done( ctx, id & (GRAVITY_NODE_MAX-1UL) ); /* a READY entry left in the heap is skipped */
 }
 
 /* gravity_drop deletes the relay nodes pack still holds and drops all
@@ -723,6 +769,8 @@ gravity_drop( fd_pack_ctx_t * ctx ) {
   }
   ctx->gravity->pending_cnt = 0UL;
   ctx->gravity->graph_cnt   = 0UL;
+  ctx->gravity->started_cnt = 0UL;
+  ctx->gravity->graph_seq   = 0UL; /* keeps gravity_key's 16 bits from wrapping within a slot */
   ctx->gravity->heap_cnt    = 0UL;
   ctx->gravity->discard     = 0UL;
   ctx->gravity->edge_head   = ctx->gravity->edge_tail;
@@ -791,10 +839,10 @@ gravity_insert( fd_pack_ctx_t *     ctx,
   ctx->gravity->pending[ ctx->gravity->pending_cnt++ ] = (uint)(id & (GRAVITY_NODE_MAX-1UL));
   gravity_report( ctx, stem, id, FD_GRAVITY_REPORT_ADMITTED, result );
 
-  ulong idx;
-  if( node->state==GNODE_WAIT && !node->preds && gravity_running( ctx, id, &idx ) ) {
+  gravity_graph_t * graph = gravity_started( ctx, node );
+  if( node->state==GNODE_WAIT && !node->preds && graph ) {
     ulong work_cnt = 0UL;
-    gravity_ready( ctx, node, idx, &work_cnt );
+    gravity_ready( ctx, graph, id & (GRAVITY_NODE_MAX-1UL), &work_cnt );
   }
 }
 
@@ -807,10 +855,11 @@ gravity_graph_start( fd_pack_ctx_t *                 ctx,
                      fd_gravity_pack_graph_t const * hdr ) {
   ulong n     = hdr->node_cnt;
   ulong e     = hdr->edge_cnt;
-  ulong words = 2UL*n+1UL+e;
+  ulong p     = hdr->prior_cnt;
+  ulong words = 2UL*n+1UL+e+2UL*p;
   int   fits  = ctx->gravity->active && hdr->slot==ctx->leader_slot && n &&
                 ctx->gravity->graph_cnt<GRAVITY_GRAPH_MAX &&
-                ctx->gravity->edge_tail-ctx->gravity->edge_head+e<=GRAVITY_EDGE_MAX &&
+                ctx->gravity->edge_tail-ctx->gravity->edge_head+e+2UL*p<=GRAVITY_EDGE_MAX &&
                 ( !ctx->gravity->graph_cnt || hdr->base_id+n-gravity_graph( ctx, 0UL )->base_id<=GRAVITY_NODE_MAX );
   if( FD_UNLIKELY( !fits ) ) {
     for( ulong i=0UL; i<n; i++ ) {
@@ -823,14 +872,39 @@ gravity_graph_start( fd_pack_ctx_t *                 ctx,
 
   gravity_graph_t * graph = gravity_graph( ctx, ctx->gravity->graph_cnt++ );
   *graph = (gravity_graph_t){
-    .slot     = hdr->slot,
-    .base_id  = hdr->base_id,
-    .node_cnt = n,
-    .edge_cnt = e,
-    .edge_pos = ctx->gravity->edge_tail,
+    .slot      = hdr->slot,
+    .base_id   = hdr->base_id,
+    .node_cnt  = n,
+    .edge_cnt  = e,
+    .prior_cnt = p,
+    .edge_pos  = ctx->gravity->edge_tail,
+    .seq       = ctx->gravity->graph_seq++,
+    .linked    = !!hdr->linked,
   };
-  ctx->gravity->edge_tail += e;
+  ctx->gravity->edge_tail += e+2UL*p;
   ctx->gravity->discard    = 0UL;
+}
+
+/* gravity_prior_edge takes in prior edge (back,to) of graph, whose
+   pair is at edge ring index x.  The edge waits only on a node of a
+   graph pack holds that has not completed. */
+
+static void
+gravity_prior_edge( fd_pack_ctx_t *         ctx,
+                    gravity_graph_t const * graph,
+                    ulong                   back,
+                    ulong                   to,
+                    ulong                   x ) {
+  if( FD_UNLIKELY( !back || back>GRAVITY_NODE_MAX || to>=graph->node_cnt ) ) return;
+  ulong            from = graph->base_id-back;
+  gravity_node_t * src  = gravity_node( ctx, from );
+  if( src->id!=from || (src->state!=GNODE_WAIT && src->state!=GNODE_READY && src->state!=GNODE_RUN) || !gravity_graph_of( ctx, src ) ) return;
+  ulong  t    = (graph->base_id+to) & (GRAVITY_NODE_MAX-1UL);
+  uint * edge = ctx->gravity->edge;
+  edge[ x ]                                = (uint)t;
+  edge[ (x+1UL) & (GRAVITY_EDGE_MAX-1UL) ] = src->xsucc;
+  src->xsucc = (uint)x;
+  ctx->gravity->node[ t ].preds++;
 }
 
 /* gravity_graph_words takes in DAG words of the graph arriving.  The
@@ -849,7 +923,7 @@ gravity_graph_words( fd_pack_ctx_t * ctx,
   gravity_graph_t * graph = gravity_graph( ctx, ctx->gravity->graph_cnt-1UL );
   ulong n     = graph->node_cnt;
   ulong e     = graph->edge_cnt;
-  ulong words = 2UL*n+1UL+e;
+  ulong words = 2UL*n+1UL+e+2UL*graph->prior_cnt;
   for( ulong k=0UL; k<cnt && graph->recv<words; k++ ) {
     ulong p = graph->recv++;
     if( p<n ) {
@@ -858,12 +932,20 @@ gravity_graph_words( fd_pack_ctx_t * ctx,
       node->depth = w[ k ]>>1;
       node->loose = (uchar)(w[ k ]&1U);
       node->preds = 0U;
+      node->xsucc = UINT_MAX;
+      node->graph = (ushort)(graph-ctx->gravity->graph);
     } else if( p<2UL*n ) {
       gravity_node( ctx, graph->base_id+p-n )->succ = fd_uint_min( w[ k ], (uint)e );
-    } else if( p>2UL*n ) {
+    } else if( p>2UL*n && p<2UL*n+1UL+e ) {
       uint s = w[ k ]<n ? w[ k ] : 0U;
       ctx->gravity->edge[ (graph->edge_pos+p-2UL*n-1UL) & (GRAVITY_EDGE_MAX-1UL) ] = s;
       gravity_node( ctx, graph->base_id+s )->preds++;
+    } else if( p>2UL*n ) {
+      /* The back word waits in the pair's first entry for its to word. */
+      ulong q = p-2UL*n-1UL-e;
+      ulong x = (graph->edge_pos+e+(q&~1UL)) & (GRAVITY_EDGE_MAX-1UL);
+      if( !(q&1UL) ) ctx->gravity->edge[ x ] = w[ k ];
+      else           gravity_prior_edge( ctx, graph, ctx->gravity->edge[ x ], w[ k ], x );
     }
   }
   if( gravity_loaded( graph ) ) gravity_advance( ctx );
@@ -902,11 +984,10 @@ gravity_schedule( fd_pack_ctx_t *     ctx,
   ulong blocked_cnt = 0UL;
   ulong scheduled   = 0UL;
   while( ctx->gravity->heap_cnt && blocked_cnt<GRAVITY_TRY_MAX ) {
-    gravity_graph_t * graph = gravity_graph( ctx, 0UL );
     ulong            item = gravity_heap_pop( ctx );
-    ulong            idx  = item & 0xFFFFFFFFUL;
-    ulong            id   = graph->base_id+idx;
-    gravity_node_t * node = gravity_node( ctx, id );
+    ulong            i    = item & (GRAVITY_NODE_MAX-1UL);
+    gravity_node_t * node = ctx->gravity->node+i;
+    ulong            id   = node->id;
     if( FD_UNLIKELY( node->state!=GNODE_READY ) ) continue; /* failed while queued */
 
     int res = fd_pack_schedule_bundle( ctx->pack, (fd_ed25519_sig_t const *)node->sig0, execle, out );
@@ -940,7 +1021,7 @@ gravity_schedule( fd_pack_ctx_t *     ctx,
     fd_pack_delete_transaction( ctx->pack, (fd_ed25519_sig_t const *)node->sig0 );
     gravity_unpend( ctx, node );
     gravity_report( ctx, stem, id, FD_GRAVITY_REPORT_SCHED_FAIL, res );
-    gravity_done( ctx, graph, idx ); /* the graph stays while blocked nodes wait */
+    gravity_done( ctx, i ); /* the graph stays while blocked nodes wait */
   }
   for( ulong i=0UL; i<blocked_cnt; i++ ) gravity_heap_push( ctx, blocked[ i ] );
   return scheduled;
@@ -954,10 +1035,8 @@ gravity_complete( fd_pack_ctx_t * ctx,
   ulong id = ctx->gravity->running[ execle ];
   if( FD_LIKELY( id==ULONG_MAX ) ) return;
   ctx->gravity->running[ execle ] = ULONG_MAX;
-  ulong idx;
-  gravity_graph_t * graph = gravity_running( ctx, id, &idx );
-  gravity_node_t *  node  = gravity_node( ctx, id );
-  if( FD_LIKELY( graph && node->id==id && node->state==GNODE_RUN ) ) gravity_done( ctx, graph, idx );
+  gravity_node_t * node = gravity_node( ctx, id );
+  if( FD_LIKELY( node->id==id && node->state==GNODE_RUN && gravity_started( ctx, node ) ) ) gravity_done( ctx, id & (GRAVITY_NODE_MAX-1UL) );
 }
 
 FD_FN_CONST static inline ulong
