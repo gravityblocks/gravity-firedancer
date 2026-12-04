@@ -48,7 +48,7 @@
    FD_PACK_MAX_TXN_PER_BUNDLE, a bundle coalesces up to that many
    transactions into one acquire. */
 #define FD_ACCDB_MAX_TX_ACCOUNT_LOCKS (64UL)
-#define FD_ACCDB_MAX_TXN_PER_ACQUIRE  (5UL)
+#define FD_ACCDB_MAX_TXN_PER_ACQUIRE  (10UL)
 #define FD_ACCDB_MAX_ACQUIRE_CNT      (FD_ACCDB_MAX_TXN_PER_ACQUIRE*FD_ACCDB_MAX_TX_ACCOUNT_LOCKS)
 
 /* min_reserved is the minimum number of slots reserved per class so a
@@ -56,7 +56,7 @@
 
    The floor is driven by the per-class peak that fd_accdb_acquire_a can
    atomically increment for the simultaneously live transactions (a
-   bundle of up to 5).  Per pubkey, per class, the acquire reservation
+   bundle of up to 10).  Per pubkey, per class, the acquire reservation
    can add up to:
      +1 for the existing account's own size class (cache read line)
      +1 for the writable staging buffer (added to EVERY class)
@@ -90,11 +90,11 @@
 
    To summarize:
 
-   Bundles disabled: 3 *  64 = 192 slots/class (worst case single transaction)
-   Bundles enabled:  5 * 192 = 960 slots/class (worst case 5-transaction bundle)
+   Bundles disabled:  3 *  64 =  192 slots/class (worst case single transaction)
+   Bundles enabled:  10 * 192 = 1920 slots/class (worst case 10-transaction bundle)
 
    The above works out to ~2.10 GiB minimum cache budget for bundles
-   disabled, and ~10.47 GiB minimum cache budget for bundles enabled. */
+   disabled, and ~20.94 GiB minimum cache budget for bundles enabled. */
 
 #define FD_ACCDB_CACHE_MIN_RESERVED_TXN (3UL*FD_ACCDB_MAX_TX_ACCOUNT_LOCKS)
 #define FD_ACCDB_CACHE_MIN_RESERVED_BUNDLE (3UL*FD_ACCDB_MAX_ACQUIRE_CNT)

@@ -5,8 +5,10 @@ transactions from a bundle server.
 
 ::: info BUNDLES
 
-A bundle contains up to 5 transactions that are packed "atomically" into
-a block without interleaving with other transactions.
+A bundle contains up to 10 transactions that are packed "atomically"
+into a block without interleaving with other transactions.  Block
+engines send at most 5 transactions per bundle, and a Gravity relay at
+most 10.
 
 Bundles pay "tips" to the block producer in addition to regular
 transaction fees.

@@ -234,7 +234,7 @@ function tango.dissector (tvb, pinfo, tree)
   elseif link_name == "pack_execle" or link_name == "execle_poh" then
     local dissector = Dissector.get("solana.tpu.udp")
     local dissector2 = Dissector.get("fd_txn_t")
-    local stride = link_name == "pack_execle" and 7040 or 4992
+    local stride = 4992 -- sizeof(fd_txn_p_t) on both links
     local trailer_sz = link_name == "pack_execle" and 48 or 96
 
     for offset=0,dcache_contents:len()-trailer_sz-stride,stride do
