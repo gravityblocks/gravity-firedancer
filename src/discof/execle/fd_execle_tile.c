@@ -22,7 +22,10 @@
 #define REBATE_BATCH_IDLE_LOOPS      (128UL)
 #define REBATE_BATCH_MAX_MICROBLOCKS (16UL)
 
-FD_STATIC_ASSERT( REBATE_BATCH_MAX_MICROBLOCKS*FD_PACK_REBATE_MAX_ENTRIES<=FD_PACK_REBATE_SUM_CAPACITY,
+/* A batch is reported once it counts REBATE_BATCH_MAX_MICROBLOCKS,
+   each a microblock or one transaction of a bundle, so the next
+   microblock or bundle is added to at most one less. */
+FD_STATIC_ASSERT( (REBATE_BATCH_MAX_MICROBLOCKS-1UL)*MAX_TXN_PER_MICROBLOCK*MAX_TX_ACCOUNT_LOCKS+FD_PACK_REBATE_MAX_ENTRIES<=FD_PACK_REBATE_SUM_CAPACITY,
                   rebate_batch_fits_rebater );
 
 struct fd_execle_out {
@@ -47,7 +50,11 @@ struct fd_execle_tile {
   ulong _pack_idx;
   ulong _txn_idx;
   int _is_bundle;
-  fd_acct_addr_t _alt_accts[MAX_TXN_PER_MICROBLOCK][FD_TXN_ACCT_ADDR_MAX];
+  fd_acct_addr_t _alt_accts[FD_PACK_MAX_TXN_PER_BUNDLE][FD_TXN_ACCT_ADDR_MAX];
+
+  /* A bundle's transactions.  It can hold more than fit in an out_poh
+     frag, and its transactions leave in separate frags. */
+  fd_txn_p_t _bundle_txns[FD_PACK_MAX_TXN_PER_BUNDLE];
 
   ulong * busy_fseq;
 
@@ -224,19 +231,23 @@ during_frag( fd_execle_tile_t * ctx,
   (void)in_idx; (void)seq; (void)sig; (void)ctl;
 
   uchar * src = (uchar *)fd_chunk_to_laddr( ctx->pack_in_mem, chunk );
-  uchar * dst = (uchar *)fd_chunk_to_laddr( ctx->out_poh->mem, ctx->out_poh->chunk );
 
-  if( FD_UNLIKELY( chunk<ctx->pack_in_chunk0 || chunk>ctx->pack_in_wmark || sz>USHORT_MAX ) )
+  if( FD_UNLIKELY( chunk<ctx->pack_in_chunk0 || chunk>ctx->pack_in_wmark || sz>FD_PACK_EXECLE_MTU || sz<sizeof(fd_microblock_execle_trailer_t) ) )
     FD_LOG_ERR(( "chunk %lu %lu corrupt, not in range [%lu,%lu]", chunk, sz, ctx->pack_in_chunk0, ctx->pack_in_wmark ));
 
-  /* Pack sends fd_txn_e_t (with ALT accounts), but PoH expects fd_txn_p_t.
-     We copy the fd_txn_p_t portion to the PoH output buffer, and copy the
-     ALT accounts to the tile context for rebates. */
-  ulong txn_cnt = (sz-sizeof(fd_microblock_execle_trailer_t))/sizeof(fd_txn_e_t);
-  fd_txn_e_t const * src_txn_e = (fd_txn_e_t const *)src;
-  fd_txn_p_t       * dst_txn_p = (fd_txn_p_t       *)dst;
+  fd_microblock_execle_trailer_t * trailer = (fd_microblock_execle_trailer_t *)( src+sz-sizeof(fd_microblock_execle_trailer_t) );
+  ulong txn_cnt = (sz-sizeof(fd_microblock_execle_trailer_t))/sizeof(fd_txn_p_t);
+  if( FD_UNLIKELY( !trailer->is_bundle && txn_cnt>MAX_TXN_PER_MICROBLOCK ) )
+    FD_LOG_ERR(( "microblock has %lu transactions", txn_cnt ));
+
+  /* Pack sends fd_txn_p_t with the ALT accounts at TXN_P_ALT.  We copy
+     the fd_txn_p_t portion to the PoH output buffer, or for a bundle to
+     _bundle_txns, and copy the ALT accounts to the tile context for
+     rebates. */
+  fd_txn_p_t const * src_txn_p = (fd_txn_p_t const *)src;
+  fd_txn_p_t       * dst_txn_p = trailer->is_bundle ? ctx->_bundle_txns : (fd_txn_p_t *)fd_chunk_to_laddr( ctx->out_poh->mem, ctx->out_poh->chunk );
   for( ulong i=0UL; i<txn_cnt; i++ ) {
-    fd_txn_p_t const * s = src_txn_e[i].txnp;
+    fd_txn_p_t const * s = src_txn_p + i;
     fd_txn_p_t *       d = dst_txn_p + i;
     fd_txn_t const *   t = TXN( s );
     ulong payload_sz = fd_ulong_min( s->payload_sz, FD_TPU_MTU );
@@ -245,10 +256,9 @@ during_frag( fd_execle_tile_t * ctx,
     fd_memcpy( &d->payload_sz, &s->payload_sz, offsetof(fd_txn_p_t, _)-offsetof(fd_txn_p_t, payload_sz) );
     fd_memcpy( d->_,           s->_,           txn_sz );
     ulong alt_cnt = fd_ulong_min( (ulong)t->addr_table_adtl_cnt, FD_TXN_ACCT_ADDR_MAX );
-    fd_memcpy( ctx->_alt_accts[i], src_txn_e[i].alt_accts, alt_cnt * sizeof(fd_acct_addr_t) );
+    fd_memcpy( ctx->_alt_accts[i], TXN_P_ALT( s ), alt_cnt * sizeof(fd_acct_addr_t) );
   }
 
-  fd_microblock_execle_trailer_t * trailer = (fd_microblock_execle_trailer_t *)( src+sz-sizeof(fd_microblock_execle_trailer_t) );
   ctx->_bank_idx  = trailer->bank_idx;
   ctx->_pack_idx  = trailer->pack_idx;
   ctx->_txn_idx   = trailer->pack_txn_idx;
@@ -292,7 +302,7 @@ handle_microblock( fd_execle_tile_t *  ctx,
   uchar * dst = (uchar *)fd_chunk_to_laddr( ctx->out_poh->mem, ctx->out_poh->chunk );
 
   ulong slot = fd_disco_poh_sig_slot( sig );
-  ulong txn_cnt = (sz-sizeof(fd_microblock_execle_trailer_t))/sizeof(fd_txn_e_t);
+  ulong txn_cnt = (sz-sizeof(fd_microblock_execle_trailer_t))/sizeof(fd_txn_p_t);
 
   fd_bank_t * bank = fd_banks_bank_query( ctx->banks, ctx->_bank_idx );
   FD_TEST( bank );
@@ -514,23 +524,23 @@ handle_bundle( fd_execle_tile_t *  ctx,
   long const bundle_start_ticks     = fd_tickcount();
   long const microblock_start_ticks = fd_frag_meta_ts_decomp( begin_tspub, bundle_start_ticks );
 
-  fd_txn_p_t * txns = (fd_txn_p_t *)fd_chunk_to_laddr( ctx->out_poh->mem, ctx->out_poh->chunk );
+  fd_txn_p_t * txns = ctx->_bundle_txns;
 
   ulong slot = fd_disco_poh_sig_slot( sig );
-  ulong txn_cnt = (sz-sizeof(fd_microblock_execle_trailer_t))/sizeof(fd_txn_e_t);
+  ulong txn_cnt = (sz-sizeof(fd_microblock_execle_trailer_t))/sizeof(fd_txn_p_t);
 
   fd_bank_t * bank = fd_banks_bank_query( ctx->banks, ctx->_bank_idx );
   FD_TEST( bank );
   ulong bank_slot = bank->f.slot;
   FD_TEST( bank_slot==slot );
 
-  fd_acct_addr_t const * writable_alt [ MAX_TXN_PER_MICROBLOCK ];
-  ulong                  tips         [ MAX_TXN_PER_MICROBLOCK ] = { 0U };
-  long                   txn_end_ticks[ MAX_TXN_PER_MICROBLOCK ];
-  for( ulong i=0UL; i<MAX_TXN_PER_MICROBLOCK; i++ ) txn_end_ticks[ i ] = LONG_MAX;
+  fd_acct_addr_t const * writable_alt [ FD_PACK_MAX_TXN_PER_BUNDLE ];
+  ulong                  tips         [ FD_PACK_MAX_TXN_PER_BUNDLE ] = { 0U };
+  long                   txn_end_ticks[ FD_PACK_MAX_TXN_PER_BUNDLE ];
+  for( ulong i=0UL; i<FD_PACK_MAX_TXN_PER_BUNDLE; i++ ) txn_end_ticks[ i ] = LONG_MAX;
 
   /* Pre-populate ALT accounts for all transactions for rebates.
-     These were copied in during_frag from the source fd_txn_e_t,
+     These were copied in during_frag from TXN_P_ALT,
      resolved by fd_resolv_tile. */
   for( ulong i=0UL; i<txn_cnt; i++ ) {
     writable_alt[i]                   = ctx->_alt_accts[i];
@@ -673,18 +683,12 @@ handle_bundle( fd_execle_tile_t *  ctx,
   fd_fseq_update( ctx->busy_fseq, seq );
 
   /* We need to publish each transaction separately into its own
-     microblock, so make a temporary copy on the stack so we can move
-     all the data around. */
-  fd_txn_p_t bundle_txn_temp[ 5UL ];
-  for( ulong i=0UL; i<txn_cnt; i++ ) {
-    bundle_txn_temp[ i ] = txns[ i ];
-  }
-
+     microblock. */
   for( ulong i=0UL; i<txn_cnt; i++ ) {
     fd_txn_out_t * txn_out   = &ctx->txn_out[ i ];
 
     uchar * dst = (uchar *)fd_chunk_to_laddr( ctx->out_poh->mem, ctx->out_poh->chunk );
-    fd_memcpy( dst, bundle_txn_temp+i, sizeof(fd_txn_p_t) );
+    fd_memcpy( dst, txns+i, sizeof(fd_txn_p_t) );
 
     fd_microblock_trailer_t * trailer = (fd_microblock_trailer_t *)( dst+sizeof(fd_txn_p_t) );
     hash_transactions( ctx->bmtree, (fd_txn_p_t*)dst, 1UL, trailer->hash );
@@ -737,7 +741,7 @@ after_frag( fd_execle_tile_t *  ctx,
   if( FD_UNLIKELY( ctx->_is_bundle ) ) handle_bundle( ctx, seq, sig, sz, tspub, stem );
   else                                 handle_microblock( ctx, seq, sig, sz, tspub, stem );
   if( FD_LIKELY( ctx->enable_rebates ) ) {
-    ulong txn_cnt = (sz-sizeof(fd_microblock_execle_trailer_t))/sizeof(fd_txn_e_t);
+    ulong txn_cnt = (sz-sizeof(fd_microblock_execle_trailer_t))/sizeof(fd_txn_p_t);
     ctx->rebate_microblock_cnt += fd_ulong_if( ctx->_is_bundle, txn_cnt, 1UL );
   }
 
@@ -908,10 +912,11 @@ populate_allowed_fds( fd_topo_t const *      topo,
   return out_cnt;
 }
 
-/* For a bundle, one bundle might burst into at most 5 separate PoH mixins, since the
-   microblocks cannot be conflicting. */
+/* For a bundle, one bundle might burst into at most
+   FD_PACK_MAX_TXN_PER_BUNDLE separate PoH mixins, since the microblocks
+   cannot be conflicting. */
 
-#define STEM_BURST (5UL)
+#define STEM_BURST (FD_PACK_MAX_TXN_PER_BUNDLE)
 
 /* See explanation in fd_pack */
 #define STEM_LAZY  (128L*3000L)
