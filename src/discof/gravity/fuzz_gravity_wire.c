@@ -32,11 +32,12 @@ LLVMFuzzerTestOneInput( uchar const * data,
     FD_TEST( size==4UL+FD_GRAVITY_WIRE_BE_CHALLENGE_SZ && fd_memeq( msg->be_challenge, data+4UL, FD_GRAVITY_WIRE_BE_CHALLENGE_SZ ) );
     return 0;
   }
-  if( msg->tag!=FD_GRAVITY_WIRE_R2C_GRAPH ) return 0;
+  if( msg->tag!=FD_GRAVITY_WIRE_R2C_GRAPH && msg->tag!=FD_GRAVITY_WIRE_R2C_GRAPH_INCREMENT ) return 0;
 
   /* Every element of a decoded graph decodes within the payload */
   fd_gravity_wire_graph_t const * g = msg->graph;
   FD_TEST( g->row_offsets+4UL*(g->node_cnt+1UL)<=data+size && g->col_indices+4UL*g->edge_cnt<=data+size );
+  FD_TEST( g->prior_edges+8UL*g->prior_cnt<=data+size );
   ulong off = 0UL;
   for( ulong i=0UL; i<g->node_cnt; i++ ) {
     int is_bundle; uchar const * key; uint depth;
@@ -52,7 +53,7 @@ LLVMFuzzerTestOneInput( uchar const * data,
   }
   off = 0UL;
   for( ulong i=0UL; i<g->bundle_cnt; i++ ) {
-    uchar const * id; ulong cnt; uchar const * txn[ 5 ]; ulong txn_sz[ 5 ];
+    uchar const * id; ulong cnt; uchar const * txn[ FD_GRAVITY_WIRE_BUNDLE_TXN_MAX ]; ulong txn_sz[ FD_GRAVITY_WIRE_BUNDLE_TXN_MAX ];
     FD_TEST( !fd_gravity_wire_graph_bundle( g, &off, &id, &cnt, txn, txn_sz ) );
   }
   return 0;
