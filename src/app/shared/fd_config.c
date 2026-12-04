@@ -696,6 +696,10 @@ fd_config_validate( fd_config_t const * config ) {
   }
 
   if( config->tiles.gravity.enabled ) {
+    /* Relay bundles need the accounts database sized for bundles, and
+       their tips need the tip crank, which both come with the bundle
+       tile. */
+    if( FD_UNLIKELY( !config->tiles.bundle.enabled ) ) FD_LOG_ERR(( "`tiles.gravity.enabled` requires `tiles.bundle.enabled`" ));
     if( FD_UNLIKELY( !config->tiles.gravity.relays_cnt ) ) FD_LOG_ERR(( "`tiles.gravity.relays` must list at least one relay" ));
     if( FD_UNLIKELY( config->tiles.gravity.jito_tip_weight_bps>10000U ) ) FD_LOG_ERR(( "`tiles.gravity.jito_tip_weight_bps` must be at most 10000" ));
   }

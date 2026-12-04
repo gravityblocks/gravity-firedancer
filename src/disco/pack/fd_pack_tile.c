@@ -897,7 +897,7 @@ static ulong
 gravity_schedule( fd_pack_ctx_t *     ctx,
                   fd_stem_context_t * stem,
                   ulong               execle,
-                  fd_txn_e_t *        out ) {
+                  fd_txn_p_t *        out ) {
   ulong blocked[ GRAVITY_TRY_MAX ];
   ulong blocked_cnt = 0UL;
   ulong scheduled   = 0UL;
@@ -910,7 +910,7 @@ gravity_schedule( fd_pack_ctx_t *     ctx,
     if( FD_UNLIKELY( node->state!=GNODE_READY ) ) continue; /* failed while queued */
 
     int res = fd_pack_schedule_bundle( ctx->pack, (fd_ed25519_sig_t const *)node->sig0, execle, out );
-    if( FD_UNLIKELY( res>0 && (out->txnp->flags & FD_TXN_P_FLAGS_INITIALIZER_BUNDLE) ) ) { /* the crank went first */
+    if( FD_UNLIKELY( res>0 && (out->flags & FD_TXN_P_FLAGS_INITIALIZER_BUNDLE) ) ) { /* the crank went first */
       blocked[ blocked_cnt++ ] = item;
       scheduled = (ulong)res;
       break;
@@ -919,7 +919,7 @@ gravity_schedule( fd_pack_ctx_t *     ctx,
       node->state = GNODE_RUN;
       gravity_unpend( ctx, node );
       ctx->gravity->running[ execle ] = id;
-      if( node->loose ) out->txnp->flags &= ~FD_TXN_P_FLAGS_BUNDLE;
+      if( node->loose ) out->flags &= ~FD_TXN_P_FLAGS_BUNDLE;
       gravity_report( ctx, stem, id, FD_GRAVITY_REPORT_RUN, (int)execle );
       scheduled = (ulong)res;
       break;
@@ -1486,7 +1486,7 @@ after_credit( fd_pack_ctx_t *     ctx,
     }
 
     fd_pack_out_ctx_t * execle_out = &ctx->execle_out[ i ];
-    fd_txn_e_t * microblock_dst = fd_chunk_to_laddr( execle_out->mem, execle_out->chunk );
+    fd_txn_p_t * microblock_dst = fd_chunk_to_laddr( execle_out->mem, execle_out->chunk );
     long schedule_duration = -fd_tickcount();
     ulong schedule_cnt = ctx->gravity->active ? gravity_schedule( ctx, stem, (ulong)i, microblock_dst )
                                               : fd_pack_schedule_next_microblock( ctx->pack, CUS_PER_MICROBLOCK, (ulong)i, flags, microblock_dst );
@@ -1506,18 +1506,19 @@ after_credit( fd_pack_ctx_t *     ctx,
       ulong tsorig = (ulong)fd_frag_meta_ts_comp( now  ); /* A bound on when we observed execle was idle */
       ulong tspub  = (ulong)fd_frag_meta_ts_comp( now2 );
       ulong chunk  = execle_out->chunk;
-      ulong msg_sz = schedule_cnt*sizeof(fd_txn_e_t);
+      ulong msg_sz = schedule_cnt*sizeof(fd_txn_p_t);
       fd_microblock_execle_trailer_t * trailer = (fd_microblock_execle_trailer_t*)(microblock_dst+schedule_cnt);
       trailer->bank_idx = ctx->leader_bank_idx;
       trailer->bank_seq = ctx->leader_bank_seq;
       trailer->microblock_idx = ctx->slot_microblock_cnt;
       trailer->pack_idx = ctx->pack_idx;
       trailer->pack_txn_idx = ctx->pack_txn_cnt;
-      trailer->is_bundle = !!(microblock_dst->txnp->flags & FD_TXN_P_FLAGS_BUNDLE);
+      trailer->is_bundle = !!(microblock_dst->flags & FD_TXN_P_FLAGS_BUNDLE);
 
-      /* When sending MAX_TXN_PER_MICROBLOCK transactions as fd_txn_e_t
-         to execle, there must be room for the trailer at the end. */
-      FD_STATIC_ASSERT( MAX_TXN_PER_MICROBLOCK*sizeof(fd_txn_e_t)+sizeof(fd_microblock_execle_trailer_t)<=MAX_MICROBLOCK_SZ, pack_execle_mtu );
+      /* When sending FD_PACK_MAX_TXN_PER_BUNDLE transactions as
+         fd_txn_p_t to execle, there must be room for the trailer at the
+         end. */
+      FD_STATIC_ASSERT( FD_PACK_MAX_TXN_PER_BUNDLE*sizeof(fd_txn_p_t)+sizeof(fd_microblock_execle_trailer_t)<=MAX_MICROBLOCK_SZ, pack_execle_mtu );
 
       ulong sig = fd_disco_poh_sig( ctx->leader_slot, POH_PKT_TYPE_MICROBLOCK, (ulong)i );
       ctx->execle_expect[ i ] = fd_stem_publish( stem, execle_out->out_idx, sig, chunk, msg_sz+sizeof(fd_microblock_execle_trailer_t), 0UL, tsorig, tspub );

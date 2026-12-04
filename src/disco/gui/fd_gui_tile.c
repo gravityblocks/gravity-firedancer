@@ -581,7 +581,7 @@ after_frag( fd_gui_ctx_t *      ctx,
     }
     case IN_KIND_PACK_EXECLE: {
       FD_TEST( sz>=sizeof(fd_microblock_execle_trailer_t) );
-      FD_TEST( (sz-sizeof(fd_microblock_execle_trailer_t))%sizeof(fd_txn_e_t)==0UL );
+      FD_TEST( (sz-sizeof(fd_microblock_execle_trailer_t))%sizeof(fd_txn_p_t)==0UL );
 
       if( FD_LIKELY( fd_disco_poh_sig_pkt_type( sig )==POH_PKT_TYPE_MICROBLOCK ) ) {
         fd_microblock_execle_trailer_t trailer[1];
@@ -590,8 +590,8 @@ after_frag( fd_gui_ctx_t *      ctx,
         fd_gui_microblock_execution_begin( ctx->gui,
                                           tspub_ns,
                                           fd_disco_poh_sig_slot( sig ),
-                                          (fd_txn_e_t *)src,
-                                          (sz-sizeof( fd_microblock_execle_trailer_t ))/sizeof( fd_txn_e_t ),
+                                          (fd_txn_p_t *)src,
+                                          (sz-sizeof( fd_microblock_execle_trailer_t ))/sizeof( fd_txn_p_t ),
                                           (uint)trailer->microblock_idx,
                                           trailer->pack_txn_idx,
                                           trailer->bank_seq,

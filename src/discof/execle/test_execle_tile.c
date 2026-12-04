@@ -127,7 +127,7 @@ test_env_create( void ) {
   topo->objs[ topo_tile->tile_obj_id ].offset = fd_wksp_gaddr_fast( env->mini->wksp, tile_mem );
 
   fd_topo_link_t * pack_execle = fd_topob_link( topo, "pack_execle", "execle", 4UL, MAX_MICROBLOCK_SZ, 1UL );
-  fd_topo_link_t * execle_poh  = fd_topob_link( topo, "execle_poh",  "execle", 4UL, MAX_MICROBLOCK_SZ, 1UL );
+  fd_topo_link_t * execle_poh  = fd_topob_link( topo, "execle_poh",  "execle", fd_ulong_pow2_up( FD_PACK_MAX_TXN_PER_BUNDLE ), MAX_MICROBLOCK_SZ, 1UL );
   fd_topo_link_t * execle_pack = fd_topob_link( topo, "execle_pack", "execle", 4UL, MAX_MICROBLOCK_SZ, 1UL );
   test_topo_link_init( env, topo, pack_execle );
   test_topo_link_init( env, topo, execle_poh  );
@@ -695,11 +695,10 @@ test_execle_run( test_env_t *     env,
   FD_TEST( bank );
 
   ulong in_chunk = env->execle->pack_in_chunk0;
-  fd_txn_e_t * in_txn = fd_chunk_to_laddr( env->execle->pack_in_mem, in_chunk );
+  fd_txn_p_t * in_txn = fd_chunk_to_laddr( env->execle->pack_in_mem, in_chunk );
   for( ulong i=0UL; i<txn_cnt; i++ ) {
-    fd_memset( &in_txn[i], 0, sizeof(fd_txn_e_t) );
-    fd_memcpy( in_txn[i].txnp, &txns[i], sizeof(fd_txn_p_t) );
-    if( is_bundle ) in_txn[i].txnp->flags |= FD_TXN_P_FLAGS_BUNDLE;
+    fd_memcpy( &in_txn[i], &txns[i], sizeof(fd_txn_p_t) );
+    if( is_bundle ) in_txn[i].flags |= FD_TXN_P_FLAGS_BUNDLE;
   }
 
   fd_microblock_execle_trailer_t * in_trailer = (fd_microblock_execle_trailer_t *)( in_txn+txn_cnt );
@@ -712,7 +711,7 @@ test_execle_run( test_env_t *     env,
   };
 
   ulong sig = fd_disco_poh_sig( bank->f.slot, POH_PKT_TYPE_MICROBLOCK, env->execle->kind_id );
-  ulong sz  = txn_cnt*sizeof(fd_txn_e_t) + sizeof(fd_microblock_execle_trailer_t);
+  ulong sz  = txn_cnt*sizeof(fd_txn_p_t) + sizeof(fd_microblock_execle_trailer_t);
   ulong seq = env->in_seq++;
   FD_TEST( !before_frag( env->execle, 0UL, seq, sig ) );
   during_frag( env->execle, 0UL, seq, sig, in_chunk, sz, 0UL );
@@ -1017,9 +1016,8 @@ FD_UNIT_TEST( execle_vote ) {
   FD_TEST( bank );
 
   ulong in_chunk = env->execle->pack_in_chunk0;
-  fd_txn_e_t * in_txn = fd_chunk_to_laddr( env->execle->pack_in_mem, in_chunk );
-  test_build_vote_txn( in_txn->txnp, bank );
-  fd_memset( in_txn->alt_accts, 0, sizeof(in_txn->alt_accts) );
+  fd_txn_p_t * in_txn = fd_chunk_to_laddr( env->execle->pack_in_mem, in_chunk );
+  test_build_vote_txn( in_txn, bank );
 
   fd_microblock_execle_trailer_t * in_trailer = (fd_microblock_execle_trailer_t *)( in_txn+1UL );
   *in_trailer = (fd_microblock_execle_trailer_t) {
@@ -1031,7 +1029,7 @@ FD_UNIT_TEST( execle_vote ) {
   };
 
   ulong sig = fd_disco_poh_sig( bank->f.slot, POH_PKT_TYPE_MICROBLOCK, env->execle->kind_id );
-  ulong sz  = sizeof(fd_txn_e_t) + sizeof(fd_microblock_execle_trailer_t);
+  ulong sz  = sizeof(fd_txn_p_t) + sizeof(fd_microblock_execle_trailer_t);
   ulong seq = env->in_seq++;
   FD_TEST( !before_frag( env->execle, 0UL, seq, sig ) );
   during_frag( env->execle, 0UL, seq, sig, in_chunk, sz, 0UL );
@@ -1049,7 +1047,7 @@ FD_UNIT_TEST( execle_vote ) {
   FD_TEST( out_poh_meta->sz==sizeof(fd_txn_p_t)+sizeof(fd_microblock_trailer_t) );
 
   fd_txn_p_t const * out_txn = fd_chunk_to_laddr( env->execle->out_poh->mem, out_poh_meta->chunk );
-  FD_TEST( out_txn->payload_sz==in_txn->txnp->payload_sz );
+  FD_TEST( out_txn->payload_sz==in_txn->payload_sz );
   FD_TEST( env->execle->txn_out[0].err.is_committable );
   FD_TEST( !env->execle->txn_out[0].err.is_fees_only );
   FD_TEST( env->execle->txn_out[0].err.txn_err==FD_RUNTIME_TXN_ERR_INSTRUCTION_ERROR );
@@ -1057,9 +1055,9 @@ FD_UNIT_TEST( execle_vote ) {
   FD_TEST( out_txn->flags & FD_TXN_P_FLAGS_SANITIZE_SUCCESS );
   FD_TEST( out_txn->flags & FD_TXN_P_FLAGS_EXECUTE_SUCCESS );
   FD_TEST( out_txn->execle_cu.actual_consumed_cus + out_txn->execle_cu.rebated_cus ==
-           in_txn->txnp->pack_cu.non_execution_cus + in_txn->txnp->pack_cu.requested_exec_plus_acct_data_cus );
+           in_txn->pack_cu.non_execution_cus + in_txn->pack_cu.requested_exec_plus_acct_data_cus );
   FD_TEST( out_txn->execle_cu.actual_consumed_cus==
-           in_txn->txnp->pack_cu.non_execution_cus +
+           in_txn->pack_cu.non_execution_cus +
            env->execle->txn_out[0].details.compute_budget.compute_unit_limit -
            env->execle->txn_out[0].details.compute_budget.compute_meter +
            env->execle->txn_out[0].details.txn_cost.transaction.loaded_accounts_data_size_cost );
@@ -1382,37 +1380,34 @@ FD_UNIT_TEST( execle_simple_fees_only ) {
    release to commit/cancel time); see handle_bundle() in the tile and
    fd_runtime_commit_txn / fd_runtime_cancel_txn in fd_runtime.c. */
 FD_UNIT_TEST( execle_bundle_ok ) {
-  /* Successful bundle */
+  /* Successful bundle of the largest size */
   test_env_t * env = test_env_create();
   fd_bank_t * bank = fd_svm_mini_bank( env->mini, env->bank_idx );
 
-  fd_pubkey_t fee_payer  = { .ul = { 0x5555UL } };
-  fd_pubkey_t recipient0 = { .ul = { 0x6666UL } };
-  fd_pubkey_t recipient1 = { .ul = { 0x6667UL } };
-  ulong const fee              = 5000UL;
-  ulong const payer_start      = 1000000000UL;
-  ulong const recipient0_start = 111UL;
-  ulong const recipient1_start = 222UL;
-  ulong const transfer0        = 1234567UL;
-  ulong const transfer1        = 7654321UL;
+  ulong const n            = FD_PACK_MAX_TXN_PER_BUNDLE;
+  fd_pubkey_t fee_payer    = { .ul = { 0x5555UL } };
+  ulong const fee          = 5000UL;
+  ulong const payer_start  = 1000000000UL;
+  ulong       transfer_sum = 0UL;
 
   fd_blockhash_info_t * blockhash_info = (fd_blockhash_info_t *)fd_blockhashes_peek_last( &bank->f.block_hash_queue );
   FD_TEST( blockhash_info );
   blockhash_info->lamports_per_signature = fee;
 
-  test_fund_account( env, &fee_payer,  payer_start );
-  test_fund_account( env, &recipient0, recipient0_start );
-  test_fund_account( env, &recipient1, recipient1_start );
+  test_fund_account( env, &fee_payer, payer_start );
 
-  fd_txn_p_t txns[2];
-  test_build_system_transfer_txn( &txns[0], bank, fee_payer, recipient0, transfer0 );
-  test_build_system_transfer_txn( &txns[1], bank, fee_payer, recipient1, transfer1 );
-  test_execle_run( env, txns, 2UL, 8U, 21UL, 1 );
+  fd_txn_p_t txns[ FD_PACK_MAX_TXN_PER_BUNDLE ];
+  for( ulong i=0UL; i<n; i++ ) {
+    fd_pubkey_t recipient = { .ul = { 0x6666UL+i } };
+    test_fund_account( env, &recipient, 111UL+i );
+    test_build_system_transfer_txn( &txns[i], bank, fee_payer, recipient, 1234567UL+i );
+    transfer_sum += 1234567UL+i;
+  }
+  test_execle_run( env, txns, n, 8U, 21UL, 1 );
 
-  test_assert_bundle_out( env, 2UL, 8U );
-  FD_TEST( env->execle->txn_out[0].err.is_committable );
-  FD_TEST( env->execle->txn_out[1].err.is_committable );
-  for( ulong i=0UL; i<2UL; i++ ) {
+  test_assert_bundle_out( env, n, 8U );
+  for( ulong i=0UL; i<n; i++ ) {
+    FD_TEST( env->execle->txn_out[i].err.is_committable );
     fd_txn_p_t const * out_txn = fd_chunk_to_laddr( env->execle->out_poh->mem, test_out_poh_meta( i )->chunk );
     FD_TEST( out_txn->flags & FD_TXN_P_FLAGS_SANITIZE_SUCCESS );
     FD_TEST( out_txn->flags & FD_TXN_P_FLAGS_EXECUTE_SUCCESS );
@@ -1432,15 +1427,16 @@ FD_UNIT_TEST( execle_bundle_ok ) {
     test_compute_expected_hash( &txn_copy, 1UL, expected_hash );
     FD_TEST( !memcmp( trailer->hash, expected_hash, 32UL ) );
     test_assert_txn_ns_dt_ordered( &trailer->txn_ns_dt );
+
+    fd_pubkey_t recipient = { .ul = { 0x6666UL+i } };
+    FD_TEST( test_read_lamports( env, &recipient )==111UL+i + 1234567UL+i );
   }
 
-  FD_TEST( test_read_lamports( env, &fee_payer  )==payer_start - 2UL*fee - transfer0 - transfer1 );
-  FD_TEST( test_read_lamports( env, &recipient0 )==recipient0_start + transfer0 );
-  FD_TEST( test_read_lamports( env, &recipient1 )==recipient1_start + transfer1 );
+  FD_TEST( test_read_lamports( env, &fee_payer )==payer_start - n*fee - transfer_sum );
 
-  FD_TEST( fd_metrics_tl[ MIDX( COUNTER, EXECLE, TXN_PROCESSED_BY_LANDING )+FD_METRICS_ENUM_TXN_LANDING_RESULT_V_SUCCESS_IDX ]==2UL );
-  FD_TEST( fd_metrics_tl[ MIDX( COUNTER, EXECLE, TXN_PROCESSED            )+FD_METRICS_ENUM_TXN_RESULT_V_SUCCESS_IDX ]==2UL );
-  FD_TEST( fd_metrics_tl[ MIDX( COUNTER, EXECLE, TXN_PROCESSED_BY_VERSION )+FD_METRICS_ENUM_TXN_VERSION_V_LEGACY_IDX ]==2UL );
+  FD_TEST( fd_metrics_tl[ MIDX( COUNTER, EXECLE, TXN_PROCESSED_BY_LANDING )+FD_METRICS_ENUM_TXN_LANDING_RESULT_V_SUCCESS_IDX ]==n );
+  FD_TEST( fd_metrics_tl[ MIDX( COUNTER, EXECLE, TXN_PROCESSED            )+FD_METRICS_ENUM_TXN_RESULT_V_SUCCESS_IDX ]==n );
+  FD_TEST( fd_metrics_tl[ MIDX( COUNTER, EXECLE, TXN_PROCESSED_BY_VERSION )+FD_METRICS_ENUM_TXN_VERSION_V_LEGACY_IDX ]==n );
 
   test_env_destroy( env );
 }
