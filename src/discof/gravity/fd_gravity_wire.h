@@ -62,7 +62,7 @@
 #define FD_GRAVITY_WIRE_NI_UNKNOWN_ORDERS               (43U)
 #define FD_GRAVITY_WIRE_NI_SLOT_ENDED                   (44U)
 
-#define FD_GRAVITY_WIRE_BUNDLE_TXN_MAX (5UL)
+#define FD_GRAVITY_WIRE_BUNDLE_TXN_MAX (10UL)
 
 /* fd_gravity_wire_ni_from_txn_err maps an FD_RUNTIME_TXN_ERR_* value to
    a NotIncludedReason. */
@@ -250,7 +250,7 @@ fd_gravity_wire_graph_node( fd_gravity_wire_graph_t const * graph,
 
 /* fd_gravity_wire_graph_tx decodes the transaction at *off of graph's
    loose transactions and advances *off.  fd_gravity_wire_graph_bundle
-   decodes a bundle: its 32 byte id and up to 5 transactions.  Both
+   decodes a bundle: its 32 byte id and up to 10 transactions.  Both
    return 0 on success, -1 if malformed. */
 
 int

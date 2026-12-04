@@ -112,10 +112,10 @@ main( int     argc,
 
   union{ fd_pack_rebate_t rebate[1]; uchar footprint[USHORT_MAX]; } report;
 
-  fd_txn_p_t microblock[MAX_TXN_PER_MICROBLOCK];
-  fd_acct_addr_t alt[MAX_TXN_PER_MICROBLOCK][MAX_TX_ACCOUNT_LOCKS];
-  fd_acct_addr_t const * _alt[ MAX_TXN_PER_MICROBLOCK ];
-  for( ulong i=0UL; i<MAX_TXN_PER_MICROBLOCK; i++ ) _alt[i] = alt[i];
+  fd_txn_p_t microblock[FD_PACK_MAX_TXN_PER_BUNDLE];
+  fd_acct_addr_t alt[FD_PACK_MAX_TXN_PER_BUNDLE][MAX_TX_ACCOUNT_LOCKS];
+  fd_acct_addr_t const * _alt[ FD_PACK_MAX_TXN_PER_BUNDLE ];
+  for( ulong i=0UL; i<FD_PACK_MAX_TXN_PER_BUNDLE; i++ ) _alt[i] = alt[i];
 
   fake_transaction( microblock+0, alt[0],   10000UL, SANITIZE | EXECUTE, "ABCD", "EF" );
   fake_transaction( microblock+1, alt[1], 1400000UL, SANITIZE,           "GH",   ""   );
@@ -206,7 +206,7 @@ main( int     argc,
   FD_TEST( SZ(0UL)==fd_pack_rebate_sum_report ( sum, report.rebate ) );
   FD_TEST( report.rebate->ib_result            ==-1  );
 
-  for( ulong i=0UL; i<MAX_TXN_PER_MICROBLOCK; i++ ) {
+  for( ulong i=0UL; i<FD_PACK_MAX_TXN_PER_BUNDLE; i++ ) {
     fd_txn_t * txn = TXN(microblock+i);
     txn->acct_addr_cnt                  = 0;
     txn->signature_cnt                  = 0;
@@ -224,7 +224,7 @@ main( int     argc,
   for( ulong batch=0UL; batch<2UL; batch++ ) {
     for( ulong i=0UL; i<alt_byte_cnt; i++ )
       ((uchar *)alt)[i] = (uchar)fd_ulong_hash( batch*alt_byte_cnt+i );
-    FD_TEST( 0UL==fd_pack_rebate_sum_add_txn( sum, microblock, _alt, MAX_TXN_PER_MICROBLOCK ) );
+    FD_TEST( 0UL==fd_pack_rebate_sum_add_txn( sum, microblock, _alt, FD_PACK_MAX_TXN_PER_BUNDLE ) );
   }
   FD_TEST( SZ(FD_PACK_REBATE_MAX_ENTRIES)==fd_pack_rebate_sum_report ( sum, report.rebate         ) );
   FD_TEST( SZ(FD_PACK_REBATE_MAX_ENTRIES)==fd_pack_rebate_sum_report ( sum, report.rebate         ) );
