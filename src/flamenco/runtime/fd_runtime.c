@@ -2125,6 +2125,8 @@ reuse_bundle_executable( fd_runtime_t *      runtime,
   return NULL;
 }
 
+FD_STATIC_ASSERT( FD_ACCDB_MAX_TXN_PER_ACQUIRE==FD_PACK_MAX_TXN_PER_BUNDLE, bundle_acquire );
+
 int
 fd_runtime_prepare_bundle_accounts( fd_runtime_t *      runtime,
                                     fd_bank_t *         bank,

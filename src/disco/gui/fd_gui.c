@@ -3741,7 +3741,7 @@ void
 fd_gui_microblock_execution_begin( fd_gui_t *   gui,
                                    long         tspub_ns,
                                    ulong        _slot,
-                                   fd_txn_e_t * txns,
+                                   fd_txn_p_t * txns,
                                    ulong        txn_cnt,
                                    uint         microblock_idx,
                                    ulong        pack_txn_idx,
@@ -3753,7 +3753,7 @@ fd_gui_microblock_execution_begin( fd_gui_t *   gui,
   lslot->leader_start_time = fd_long_if( lslot->leader_start_time==LONG_MAX, tspub_ns, lslot->leader_start_time );
 
   for( ulong i=0UL; i<txn_cnt; i++ ) {
-    fd_txn_p_t * txn_payload = txns[ i ].txnp;
+    fd_txn_p_t * txn_payload = txns + i;
     fd_txn_t * txn = TXN( txn_payload );
 
     ulong sig_rewards = FD_PACK_FEE_PER_SIGNATURE * txn->signature_cnt;

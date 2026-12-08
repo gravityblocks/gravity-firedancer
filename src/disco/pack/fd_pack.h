@@ -724,7 +724,8 @@ void fd_pack_set_rotation_end_ns( fd_pack_t * pack, long end_ns );
    all limits, including the total_cus value.  The bundle and
    initializer bundle bits of the flags field will be populated.
    Inspecting these flags is the proper way to tell which codepath
-   executed.
+   executed.  The ALT accounts of each transaction are copied to
+   TXN_P_ALT.
 
    Returns the number of transactions in the scheduled microblock or
    bundle.  The return value may be 0 if there are no eligible
@@ -735,7 +736,7 @@ fd_pack_schedule_next_microblock( fd_pack_t  * pack,
                                   ulong        total_cus,
                                   ulong        bank_tile,
                                   int          schedule_flags,
-                                  fd_txn_e_t * out );
+                                  fd_txn_p_t * out );
 
 /* fd_pack_schedule_bundle is like fd_pack_schedule_next_microblock with
    only FD_PACK_SCHEDULE_BUNDLE set, except that it schedules the
@@ -755,7 +756,7 @@ int
 fd_pack_schedule_bundle( fd_pack_t              * pack,
                          fd_ed25519_sig_t const * sig0,
                          ulong                    bank_tile,
-                         fd_txn_e_t             * out );
+                         fd_txn_p_t             * out );
 
 
 /* fd_pack_rebate_cus adjusts the compute unit accounting for the

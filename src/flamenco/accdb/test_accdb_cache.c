@@ -61,8 +61,8 @@ main( int     argc,
     if( test_gb[t]==32UL ) {
       FD_TEST( class_cnt[3]>=2500UL  );  /* 8K   must fit p99 ws + headroom */
       FD_TEST( class_cnt[5]<=16384UL );  /* 128K bounded (~8.8K observed)   */
-      FD_TEST( class_cnt[6]<=2048UL  );  /* 1M   bounded (~1.0K observed)   */
-      FD_TEST( class_cnt[7]<=2048UL  );  /* 10M  bounded (~0.7K observed)   */
+      FD_TEST( class_cnt[6]<=fd_accdb_cache_min_reserved( 1 )+1024UL );  /* 1M   bounded (~2.1K observed) */
+      FD_TEST( class_cnt[7]<=fd_accdb_cache_min_reserved( 1 )+1024UL );  /* 10M  bounded (~1.9K observed) */
     }
 
     /* Log the allocation. */

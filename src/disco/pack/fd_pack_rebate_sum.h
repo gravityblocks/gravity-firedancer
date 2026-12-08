@@ -15,9 +15,9 @@
    From the bank tiles's perspective, fd_pack_rebate_t is an opaque
    type, but pack reads its internals. */
 
-FD_STATIC_ASSERT( MAX_TXN_PER_MICROBLOCK*FD_TXN_ACCT_ADDR_MAX<4096UL, map_size );
+FD_STATIC_ASSERT( FD_PACK_MAX_TXN_PER_BUNDLE*FD_TXN_ACCT_ADDR_MAX<4096UL, map_size );
 
-#define FD_PACK_REBATE_SUM_CAPACITY (5UL*1024UL)
+#define FD_PACK_REBATE_SUM_CAPACITY (6UL*1024UL)
 
 typedef struct {
   fd_acct_addr_t key; /* account address */
@@ -56,7 +56,7 @@ typedef struct fd_pack_rebate fd_pack_rebate_t;
 
 /* At most one bundle's worth of writable accounts can be added between
    reports. */
-#define FD_PACK_REBATE_MAX_ENTRIES (MAX_TXN_PER_MICROBLOCK*MAX_TX_ACCOUNT_LOCKS)
+#define FD_PACK_REBATE_MAX_ENTRIES (FD_PACK_MAX_TXN_PER_BUNDLE*MAX_TX_ACCOUNT_LOCKS)
 
 #define FD_PACK_REBATE_MIN_SZ (sizeof(fd_pack_rebate_t)-sizeof(fd_pack_rebate_entry_t))
 #define FD_PACK_REBATE_MAX_SZ (sizeof(fd_pack_rebate_t)+(FD_PACK_REBATE_MAX_ENTRIES-1UL)*sizeof(fd_pack_rebate_entry_t))
@@ -95,7 +95,7 @@ fd_pack_rebate_sum_new( void * mem,
    If adtl_writable[i] is NULL, ALT account rebates are skipped (this can
    happen if the transaction doesn't load any writable accounts from address
    lookup tables or if the resolved addresses are not available).
-   txn_cnt must be in [0, MAX_TXN_PER_MICROBLOCK], where txn_cnt==0 is
+   txn_cnt must be in [0, FD_PACK_MAX_TXN_PER_BUNDLE], where txn_cnt==0 is
    a no-op.  txn and adtl_writable can be NULL if txn_cnt==0.
 
    This function does not retain any read interest in txn or
