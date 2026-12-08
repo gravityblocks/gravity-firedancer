@@ -180,7 +180,8 @@ typedef struct fd_pack_private fd_pack_t;
    object.
 
    pack_depth sets the maximum number of pending transactions that pack
-   stores and may eventually schedule.  pack_depth must be at least 4.
+   stores and may eventually schedule.  pack_depth must be in [4,
+   FD_PACK_MAX_DEPTH].
 
    If bundle_meta_sz is non-zero, then the bundle-related functions on
    this pack object can be used, and it can schedule bundles.
@@ -198,6 +199,11 @@ typedef struct fd_pack_private fd_pack_t;
 
    limits sets various limits for the blocks and microblocks that pack
    can produce. */
+
+/* Transactions are indexed with a ushort, and pack holds up to
+   1+2*FD_PACK_MAX_TXN_PER_BUNDLE more than pack_depth while a bundle is
+   inserted. */
+#define FD_PACK_MAX_DEPTH (USHORT_MAX-1UL-2UL*FD_PACK_MAX_TXN_PER_BUNDLE)
 
 FD_FN_CONST static inline ulong fd_pack_align       ( void ) { return FD_PACK_ALIGN; }
 
