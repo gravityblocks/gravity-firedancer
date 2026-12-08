@@ -2079,7 +2079,7 @@ unprivileged_init( fd_topo_t const *      topo,
                    fd_topo_tile_t const * tile ) {
   void * scratch = fd_topo_obj_laddr( topo, tile->tile_obj_id );
 
-  if( FD_UNLIKELY( tile->pack.max_pending_transactions >= USHORT_MAX-10UL ) ) FD_LOG_ERR(( "pack tile supports up to %lu pending transactions", USHORT_MAX-11UL ));
+  if( FD_UNLIKELY( tile->pack.max_pending_transactions>FD_PACK_MAX_DEPTH ) ) FD_LOG_ERR(( "pack tile supports up to %lu pending transactions", FD_PACK_MAX_DEPTH ));
 
   fd_pack_limits_t limits_upper[1] = {{
     .max_cost_per_block           = tile->pack.max_cost_per_block,

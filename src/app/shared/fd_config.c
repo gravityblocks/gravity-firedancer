@@ -679,6 +679,8 @@ fd_config_validate( fd_config_t const * config ) {
   CFG_HAS_NON_ZERO( tiles.dedup.signature_cache_size );
 
   CFG_HAS_NON_ZERO( tiles.pack.max_pending_transactions );
+  if( FD_UNLIKELY( config->tiles.pack.max_pending_transactions>FD_PACK_MAX_DEPTH ) )
+    FD_LOG_ERR(( "`tiles.pack.max_pending_transactions` must be at most %lu", FD_PACK_MAX_DEPTH ));
 
   CFG_HAS_NON_ZERO( tiles.shred.max_pending_shred_sets );
 
