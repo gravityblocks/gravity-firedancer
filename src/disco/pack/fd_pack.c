@@ -821,7 +821,7 @@ fd_pack_footprint( ulong                    pack_depth,
                    ulong                    bank_tile_cnt,
                    fd_pack_limits_t const * limits         ) {
   if( FD_UNLIKELY( (bank_tile_cnt==0) | (bank_tile_cnt>FD_PACK_MAX_EXECLE_TILES) ) ) return 0UL;
-  if( FD_UNLIKELY( pack_depth<4UL ) ) return 0UL;
+  if( FD_UNLIKELY( (pack_depth<4UL) | (pack_depth>FD_PACK_MAX_DEPTH) ) ) return 0UL;
 
   int enable_bundles = !!bundle_meta_sz;
   ulong l;
@@ -872,6 +872,10 @@ fd_pack_new( void                   * mem,
              fd_acct_addr_t const *   acct_blocklist,
              ulong                    acct_blocklist_cnt,
              fd_rng_t               * rng           ) {
+  if( FD_UNLIKELY( (pack_depth<4UL) | (pack_depth>FD_PACK_MAX_DEPTH) ) ) {
+    FD_LOG_WARNING(( "pack_depth %lu not in [4,%lu]", pack_depth, FD_PACK_MAX_DEPTH ));
+    return NULL;
+  }
 
   int enable_bundles = !!bundle_meta_sz;
   ulong extra_depth        = fd_ulong_if( enable_bundles, 1UL+2UL*FD_PACK_MAX_TXN_PER_BUNDLE, 1UL );
