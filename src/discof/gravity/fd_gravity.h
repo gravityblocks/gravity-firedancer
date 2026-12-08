@@ -34,10 +34,14 @@
 
    GRAPH starts a graph, with a fd_gravity_pack_graph_t payload.  Its
    node i has bundle_id base_id+i.  DAG frags follow, whose payloads
-   concatenate to node_cnt+node_cnt+1+edge_cnt uints: a word per node,
-   depth<<1 with the low bit set for a loose transaction node, then the
-   graph's successor lists in CSR form, row offsets then column
-   indices.  Graphs run one at a time, in order.
+   concatenate to node_cnt+node_cnt+1+edge_cnt+2*prior_cnt uints: a
+   word per node, depth<<1 with the low bit set for a loose transaction
+   node, then the graph's successor lists in CSR form, row offsets then
+   column indices, then its prior edges.  Prior edge (back,to) means
+   node base_id-back of an earlier graph must complete before node to.
+   Graphs start in order.  A graph starts once every earlier graph
+   finished, or if linked, once every earlier graph started.  Earlier
+   graphs' ready nodes run first.
 
    SKIP: an array of ulong bundle_ids of nodes of a graph already sent
    that will never reach pack.  They complete as if they ran.
@@ -60,6 +64,8 @@ struct fd_gravity_pack_graph {
   ulong base_id;
   uint  node_cnt;
   uint  edge_cnt;
+  uint  prior_cnt;
+  int   linked;
 };
 typedef struct fd_gravity_pack_graph fd_gravity_pack_graph_t;
 
