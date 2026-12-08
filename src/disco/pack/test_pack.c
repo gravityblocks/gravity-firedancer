@@ -2245,6 +2245,21 @@ test_schedule_bundle( void ) {
   fd_pack_delete( fd_pack_leave( pack ) );
 }
 
+static void
+test_max_depth( void ) {
+  FD_LOG_NOTICE(( "TEST MAX DEPTH" ));
+  fd_pack_limits_t limits[ 1 ] = { {
+    .max_cost_per_block           = FD_PACK_TEST_MAX_COST_PER_BLOCK,
+    .max_write_cost_per_acct      = FD_PACK_MAX_WRITE_COST_PER_ACCT_UPPER_BOUND,
+    .max_data_bytes_per_block     = FD_PACK_MAX_DATA_PER_BLOCK,
+    .max_txn_per_microblock       = 1UL,
+    .max_microblocks_per_block    = (ulong)UINT_MAX,
+    .max_allocated_data_per_block = FD_PACK_MAX_ALLOCATED_DATA_PER_BLOCK,
+  } };
+  FD_TEST( fd_pack_footprint( FD_PACK_MAX_DEPTH, 1UL, 6UL, limits )>fd_pack_footprint( FD_PACK_MAX_DEPTH/2UL, 1UL, 6UL, limits ) );
+  FD_TEST( !fd_pack_footprint( FD_PACK_MAX_DEPTH+1UL, 1UL, 6UL, limits ) );
+}
+
 int
 main( int     argc,
       char ** argv ) {
@@ -2276,6 +2291,7 @@ main( int     argc,
   test_pre_rotation_bundle_size_limit();
   test_next_auction();
   test_schedule_bundle();
+  test_max_depth();
   if( extra_benchmark ) {
     performance_test( extra_benchmark );
     performance_test2();
