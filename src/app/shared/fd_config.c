@@ -687,6 +687,8 @@ fd_config_validate( fd_config_t const * config ) {
   CFG_HAS_NON_ZERO( tiles.dedup.signature_cache_size );
 
   CFG_HAS_NON_ZERO( tiles.pack.max_pending_transactions );
+  if( FD_UNLIKELY( config->tiles.pack.max_pending_transactions>FD_PACK_MAX_DEPTH ) )
+    FD_LOG_ERR(( "`tiles.pack.max_pending_transactions` must be at most %lu", FD_PACK_MAX_DEPTH ));
 
   ulong min_block_size_kib = (FD_SHRED_BATCH_PACK_MIN_SHREDS * FD_SHRED_MIN_SZ + 1023UL) / 1024UL;
   if( FD_UNLIKELY( config->tiles.pack.max_block_size_kib && config->tiles.pack.max_block_size_kib<min_block_size_kib ) )

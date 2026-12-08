@@ -1759,8 +1759,8 @@ telemetry = true
         # option determines the maximum number of transactions that
         # will be stored before those with the lowest estimated
         # profitability get dropped.  The maximum allowed, and default
-        # value is 65524.  It is not recommended to change this.
-        max_pending_transactions = 65524
+        # value is 65514.  It is not recommended to change this.
+        max_pending_transactions = 65514
 
         # Artificially limit the size of blocks produced by pack.
         # Smaller blocks are redistributed more reliably between peers,
